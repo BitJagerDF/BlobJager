@@ -24,7 +24,28 @@ jobs:
           persist-credentials: false
       - run: ./verify.sh
 
+  # The Azure Storage emulator, for real backups and restores. Its 32,000 files take minutes to install on Windows, so
+  # it is made into one file here.
+  emulator:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - run: |
+          npm install --ignore-scripts --no-audit --no-fund azurite@3.38.0 esbuild@0.28.2
+          npx --no-install esbuild node_modules/azurite/dist/src/blob/main.js --bundle --platform=node \
+            --external:pg-hstore --log-level=error --outfile=out/azurite-blob.js
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: azurite
+          path: out/azurite-blob.js
+          if-no-files-found: error
+          retention-days: 1
+
   windows:
+    needs: emulator
+    # A skipped job counts as passed for the rule on main, so run, and fail, also when the emulator is missing
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -39,16 +60,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The Azure Storage emulator, for real backups and restores
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: azurite
+          path: ${{ runner.temp }}/azurite
       - name: Start Azurite
         shell: pwsh
         run: |
-          npm install --global --ignore-scripts azurite@3.38.0
           $dir = Join-Path $env:RUNNER_TEMP 'azurite'
-          Start-Process cmd.exe -ArgumentList "/c azurite-blob --silent --skipApiVersionCheck --location $dir" -WindowStyle Hidden
+          Start-Process node -ArgumentList "$dir\azurite-blob.js --silent --skipApiVersionCheck --location $dir\data" -WindowStyle Hidden
           foreach ($i in 1..60) {
-            if (Test-NetConnection 127.0.0.1 -Port 10000 -InformationLevel Quiet -WarningAction SilentlyContinue) { exit 0 }
-            Start-Sleep -Seconds 1
+            try { [Net.Sockets.TcpClient]::new('127.0.0.1', 10000).Dispose(); exit 0 } catch { Start-Sleep -Seconds 1 }
           }
           throw 'Azurite did not start.'
       - name: Windows PowerShell 5.1
