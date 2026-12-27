@@ -19,7 +19,10 @@ A PowerShell script with a small window that backs up Windows Servers and Workst
 - The blob layout and manifest format must stay readable, or old backups can't be restored.
 - All file access goes through `Get-Win32Path` (long paths, odd names). The tests replace it to simulate a drive on Linux.
 - Files that must survive a power cut are written with `Write-FileSafely` or `Complete-File`.
-- Backups are not encrypted by the tool. Say so wherever it matters.
+- Encryption is optional and off by default: the user decides. Wherever it can be turned on, say that a lost password means
+  lost backups. Never fall back to unencrypted when the key can't be read.
+- The encrypted format is described above `New-RandomBytes` in the script. Old backups must stay readable: a new format gets a
+  new marker instead of `BJE1`.
 
 ## Release
 - Raise `$AppVersion` in a pull request, merge, then tag the merge commit `v<version>`. `release.yml` does the rest.

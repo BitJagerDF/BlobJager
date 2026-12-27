@@ -8,8 +8,7 @@ The first run of each month is a full backup; other runs upload only new and cha
 daily scheduled task and a restore function. There is nothing to install: it uses the Windows PowerShell 5.1 that is part
 of Windows, and also runs on PowerShell 7.
 
-> **Not encrypted by BlobJager.** Files travel over HTTPS and Azure encrypts its storage, but anybody who can read the
-> container can read your files. Keep the container private and the SAS URL secret.
+Encryption with your own password is optional and off by default: see [Encryption](#encryption-optional).
 
 ## 1. Prepare Azure (once)
 
@@ -35,6 +34,36 @@ back on.
 
 BlobJager copies files. It is not a system image, and it does not back up databases, Active Directory, permissions, file
 attributes or empty folders.
+
+## Encryption (optional)
+
+You decide. Both choices have a risk:
+
+| | Off (default) | On |
+|---|---|---|
+| Who can read your files | Anybody who can read the container: people with access to the storage account, or with a leaked SAS URL | Only somebody with your password |
+| What you need to restore | A SAS URL | A SAS URL **and the password** |
+| Biggest risk | Somebody reads your files | **You lose the password, and with it every encrypted backup** |
+
+> ### If you lose the password, your backups are lost
+> Nobody can recover it: not BlobJager, not Microsoft. There is no reset and no back door.
+>
+> The computer remembers the key, so backups and restores there keep working without asking. That makes it easy to forget the
+> password, until the computer is broken, stolen or reinstalled, which is exactly when you need it.
+>
+> - Save the password **before** you turn encryption on, somewhere that is **not on this computer**: a password manager, or
+>   paper in a safe place. For a company, make sure a second person can reach it.
+> - Test it: restore a file on another computer with the password.
+> - After changing the password, keep the old one as long as backups made with it exist.
+
+To turn it on or off, click **Encryption...** in the window, or run `-Action EnableEncryption` or `-Action DisableEncryption`
+as administrator. To change the password, turn it off and on again. After each change the next backup is a new full backup.
+Backups that are already in Azure stay as they are: older unencrypted ones remain readable until you remove them.
+
+File contents, names and folders are encrypted on your computer before the upload, with AES-256 and a check that notices any
+change. Still visible in Azure: the computer name, the dates of backups, and the number and rough size of files. The key comes
+from your password, so use a long one. It needs .NET Framework 4.7.2 or newer, part of Windows since Windows 10 version 1803
+and Windows Server 2019.
 
 ## When a backup is cut off
 
@@ -78,7 +107,8 @@ Click **Restore...**, list the backups, pick a date and a target folder. Each en
 you never combine full and daily backups yourself. Files go into the target folder and never overwrite the originals. Every
 file is checked after the download. If a restore is cut off, run it again with the same target: finished files are skipped.
 
-On a new computer: start the tool, paste the SAS URL, click Restore and type the **old** computer name.
+On a new computer: start the tool, paste the SAS URL, click Restore and type the **old** computer name. For
+an encrypted backup it asks for the password.
 
 Test a restore now and then. A backup you have never restored is a guess.
 
@@ -116,12 +146,15 @@ so add 31 days to what you want to keep: use 121 to be able to go back 90 days.
     .\BlobJager.ps1 -Action Restore -RestoreTo D:\Restore -Filter '*\Documents\*'
     .\BlobJager.ps1 -Action Schedule
     .\BlobJager.ps1 -Action Unschedule
+    .\BlobJager.ps1 -Action EnableEncryption
+    .\BlobJager.ps1 -Action DisableEncryption
     .\BlobJager.ps1 -Action CheckUpdate
     .\BlobJager.ps1 -Action Update
     .\BlobJager.ps1 -Action Version
 
 Paths and exclusions are plain text files in `C:\ProgramData\BlobJager` (`paths.txt`, `exclusions.txt`), so you can copy
-them to another computer. The SAS URL is encrypted for this computer and has to be entered again on another one.
+them to another computer. The SAS URL and the encryption key are protected for this computer and have to be entered again on
+another one.
 
 ## Development
 

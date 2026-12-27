@@ -12,6 +12,8 @@
   -Action Restore       -RestoreTo D:\Restore [-RunId id] [-Filter '*\Documents\*'] [-Computer NAME]
   -Action Schedule      (re)creates the daily scheduled task
   -Action Unschedule    removes the scheduled task
+  -Action EnableEncryption   asks for a password and encrypts everything from the next backup on
+  -Action DisableEncryption  stops encrypting from the next backup on
   -Action CheckUpdate   says whether GitHub has a newer release, changes nothing
   -Action Update        installs the newest release from GitHub
   -Action Version       prints the version
@@ -31,7 +33,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Gui', 'Backup', 'Resume', 'Preview', 'ListRuns', 'Restore', 'Schedule', 'Unschedule', 'CheckUpdate', 'Update', 'Version')]
+    [ValidateSet('Gui', 'Backup', 'Resume', 'Preview', 'ListRuns', 'Restore', 'Schedule', 'Unschedule', 'CheckUpdate', 'Update', 'Version', 'EnableEncryption', 'DisableEncryption')]
     [string]$Action = 'Gui',
     [ValidateSet('Auto', 'Full', 'Diff')]
     [string]$Mode = 'Auto',
@@ -261,6 +263,7 @@ function ConvertFrom-SafeText([string]$Text) {
 # the manifest holds the real path, so restore does not notice.
 function Get-BlobName([string]$RunName, [string]$Path) {
     $prefix = "$env:COMPUTERNAME/$RunName/"
+    if ($script:Key) { return $prefix + '_encrypted/' + (ConvertTo-Hex (Get-Hmac $script:Key.Master "name`0$(ConvertTo-SafeText $Path)")) }
     $name = $prefix + (Get-RelativeName $Path).Replace('\', '/')
     if ($name.Length -le 1024 -and $name.Split('/').Count -le 250 -and $name -notmatch '[. ](/|$)|[\x00-\x1F\x7F-\x9F\uFFFE\uFFFF]' -and -not $BadChars.IsMatch($name)) { return $name }
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -285,7 +288,7 @@ function Get-RootException($ErrorRecord) {
 # ---------------------------------------------------------------- settings
 function Initialize-DataDir {
     $isNew = -not [IO.Directory]::Exists($DataDir)
-    if ($isNew -or $Action -in 'Gui', 'Schedule', 'Update') {
+    if ($isNew -or $Action -in 'Gui', 'Schedule', 'Update', 'EnableEncryption', 'DisableEncryption') {
         # Only Administrators and SYSTEM may read the settings (they hold the encrypted SAS)
         $null = [IO.Directory]::CreateDirectory($DataDir)
         $null = & icacls.exe $DataDir /setowner '*S-1-5-32-544' /q
@@ -319,7 +322,7 @@ function Unprotect-Text([string]$Text) {
 }
 
 function Get-Settings {
-    $s = @{ Container = ''; SasUrl = ''; Tier = 'Default'; Time = '20:00' }
+    $s = @{ Container = ''; SasUrl = ''; Tier = 'Default'; Time = '20:00'; Key = $null; KeyLost = $false }
     if ([IO.File]::Exists($SettingsFile)) {
         $j = [IO.File]::ReadAllText($SettingsFile) | ConvertFrom-Json
         foreach ($k in 'Container', 'Tier', 'Time') { if ($j.PSObject.Properties[$k]) { $s[$k] = [string]$j.$k } }
@@ -328,12 +331,24 @@ function Get-Settings {
             catch { Write-Log 'The saved SAS URL cannot be decrypted (was it copied from another PC?). Enter it again.' 'WARN' }
         }
     }
+    $raw = Get-SavedKeyText
+    if ($raw) {
+        try { $s.Key = ConvertFrom-KeyText (Unprotect-Text $raw) } catch { $s.KeyLost = $true }
+    }
     if ($env:BLOBJAGER_SAS_URL) { $s.SasUrl = $env:BLOBJAGER_SAS_URL }
     $s
 }
 
-function Save-Settings($S) {
-    $o = [ordered]@{ Container = $S.Container; Tier = $S.Tier; Time = $S.Time; Sas = '' }
+function Get-SavedKeyText {
+    if (-not [IO.File]::Exists($SettingsFile)) { return '' }
+    $j = [IO.File]::ReadAllText($SettingsFile) | ConvertFrom-Json
+    if ($j.PSObject.Properties['Key']) { [string]$j.Key } else { '' }
+}
+
+# Leaves the encryption key as it is, unless $KeyText is given ('' = no encryption)
+function Save-Settings($S, $KeyText = $null) {
+    if ($null -eq $KeyText) { $KeyText = Get-SavedKeyText }
+    $o = [ordered]@{ Container = $S.Container; Tier = $S.Tier; Time = $S.Time; Sas = ''; Key = $KeyText }
     if ($S.SasUrl) { $o.Sas = Protect-Text $S.SasUrl }
     Write-FileSafely $SettingsFile ($o | ConvertTo-Json)
 }
@@ -360,12 +375,174 @@ function Get-Destination($S) {
     @{ Base = $uri.GetLeftPart([UriPartial]::Authority) + '/' + $path; Sas = $uri.Query.Substring(1); Expires = $exp; Tier = $S.Tier }
 }
 
+# ---------------------------------------------------------------- encryption (optional)
+# Password + random salt -> master key (PBKDF2). Every blob has its own two keys, made from the master key and its name.
+# A blob is a row of pieces: length (4) | IV (16) | AES-256-CBC | HMAC-SHA256 (32) of piece number, last-piece mark and
+# all before it. So a changed, swapped, missing or cut-off piece is always noticed.
+# A list of files starts with BJE1 | salt (16) | rounds (4), so the password alone is enough to restore anywhere.
+$KeyRounds = 600000
+
+function New-RandomBytes([int]$Count) {
+    $b = New-Object byte[] $Count
+    $g = [Security.Cryptography.RandomNumberGenerator]::Create(); $g.GetBytes($b); $g.Dispose()
+    , $b
+}
+function Get-Hmac([byte[]]$Key, [string]$Text) {
+    $h = New-Object Security.Cryptography.HMACSHA256 -ArgumentList @(, $Key)
+    try { , $h.ComputeHash($Utf8.GetBytes($Text)) } finally { $h.Dispose() }
+}
+function ConvertTo-Hex([byte[]]$Bytes) { [BitConverter]::ToString($Bytes).Replace('-', '').ToLowerInvariant() }
+
+function New-Key {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingPlainTextForPassword', 'Password', Justification = 'PBKDF2 needs the text itself')]
+    param([string]$Password, [byte[]]$Salt, [int]$Rounds = $KeyRounds)
+    try {
+        $k = New-Object Security.Cryptography.Rfc2898DeriveBytes -ArgumentList $Utf8.GetBytes($Password.Normalize()), $Salt, $Rounds, ([Security.Cryptography.HashAlgorithmName]::SHA256)
+    } catch { throw 'Encryption needs .NET Framework 4.7.2 or newer. Install it with Windows Update.' }
+    $master = $k.GetBytes(32); $k.Dispose()
+    New-KeyObject $master $Salt $Rounds
+}
+function New-KeyObject([byte[]]$Master, [byte[]]$Salt, [int]$Rounds) {
+    @{ Master = $Master; Salt = $Salt; Rounds = $Rounds; Id = (ConvertTo-Hex (Get-Hmac $Master "id`0")).Substring(0, 16) }
+}
+function ConvertTo-KeyText($Key) { '{0}|{1}|{2}' -f [Convert]::ToBase64String($Key.Master), [Convert]::ToBase64String($Key.Salt), $Key.Rounds }
+function ConvertFrom-KeyText([string]$Text) {
+    $p = $Text.Split('|')
+    if ($p.Count -ne 3) { throw 'The saved key is damaged' }
+    New-KeyObject ([Convert]::FromBase64String($p[0])) ([Convert]::FromBase64String($p[1])) ([int]$p[2])
+}
+function Get-BlobKeys($Key, [string]$Blob) { @{ Enc = (Get-Hmac $Key.Master "enc`0$Blob"); Mac = (Get-Hmac $Key.Master "mac`0$Blob") } }
+function Test-EncryptedName([string]$Blob) { $Blob -match '^[^/]+/[^/]+/_encrypted/[0-9a-f]{64}$' }
+
+function Get-SealedSize([long]$Plain) { 4 + 16 + ([Math]::Floor([decimal]$Plain / 16) + 1) * 16 + 32 }
+
+function Get-PieceMac($Keys, [byte[]]$Piece, [long]$Index, [bool]$Last) {
+    $h = New-Object Security.Cryptography.HMACSHA256 -ArgumentList @(, $Keys.Mac)
+    try {
+        $head = [byte[]]([BitConverter]::GetBytes($Index) + [byte]$Last)
+        $null = $h.TransformBlock($head, 0, $head.Length, $null, 0)
+        $null = $h.TransformFinalBlock($Piece, 0, $Piece.Length - 32)
+        , $h.Hash
+    } finally { $h.Dispose() }
+}
+function Protect-Piece($Keys, [byte[]]$Plain, [long]$Index, [bool]$Last) {
+    $aes = New-Object Security.Cryptography.AesCryptoServiceProvider
+    try {
+        $aes.Key = $Keys.Enc; $aes.IV = New-RandomBytes 16   # CBC with PKCS7 padding is the default
+        $t = $aes.CreateEncryptor()
+        $c = $t.TransformFinalBlock($Plain, 0, $Plain.Length); $t.Dispose()
+        $out = New-Object byte[] (20 + $c.Length + 32)
+        [BitConverter]::GetBytes([int]$Plain.Length).CopyTo($out, 0)
+        $aes.IV.CopyTo($out, 4)
+        [Buffer]::BlockCopy($c, 0, $out, 20, $c.Length)
+        (Get-PieceMac $Keys $out $Index $Last).CopyTo($out, $out.Length - 32)
+        , $out
+    } finally { $aes.Dispose() }
+}
+function Unprotect-Piece($Keys, [byte[]]$Piece, [long]$Index, [bool]$Last) {
+    $mac = Get-PieceMac $Keys $Piece $Index $Last
+    $diff = 0
+    for ($i = 0; $i -lt 32; $i++) { $diff = $diff -bor ($mac[$i] -bxor $Piece[$Piece.Length - 32 + $i]) }
+    if ($diff) { throw 'the encrypted data is damaged or was changed' }
+    $aes = New-Object Security.Cryptography.AesCryptoServiceProvider
+    try {
+        $iv = New-Object byte[] 16; [Buffer]::BlockCopy($Piece, 4, $iv, 0, 16)
+        $aes.Key = $Keys.Enc; $aes.IV = $iv
+        $t = $aes.CreateDecryptor()
+        $p = $t.TransformFinalBlock($Piece, 20, $Piece.Length - 52); $t.Dispose()
+        , $p
+    } finally { $aes.Dispose() }
+}
+
+# Takes downloaded bytes in any portion, writes the decrypted file
+function New-Opener($Keys, [long]$PlainSize) {
+    @{ Keys = $Keys; Size = $PlainSize; Plain = [long]0; Index = [long]0; Piece = (New-Object byte[] 4); Have = 0; Done = $false }
+}
+function Add-SealedBytes($O, [byte[]]$Data, [int]$Count, $Out) {
+    $at = 0
+    while ($at -lt $Count) {
+        if ($O.Done) { throw 'there is extra data after the end' }
+        $take = [Math]::Min($Count - $at, $O.Piece.Length - $O.Have)
+        [Buffer]::BlockCopy($Data, $at, $O.Piece, $O.Have, $take)
+        $O.Have += $take; $at += $take
+        if ($O.Have -lt $O.Piece.Length) { return }
+        if ($O.Piece.Length -eq 4) {
+            $len = [BitConverter]::ToInt32($O.Piece, 0)
+            if ($len -lt 0 -or $len -gt $O.Size - $O.Plain) { throw 'the encrypted data is damaged or was changed' }
+            $whole = New-Object byte[] ([int](Get-SealedSize $len))
+            [Buffer]::BlockCopy($O.Piece, 0, $whole, 0, 4)
+            $O.Piece = $whole
+            continue
+        }
+        $len = [BitConverter]::ToInt32($O.Piece, 0)
+        $last = ($O.Plain + $len) -eq $O.Size
+        $p = Unprotect-Piece $O.Keys $O.Piece $O.Index $last
+        $Out.Write($p, 0, $p.Length)
+        $O.Plain += $p.Length; $O.Index++; $O.Done = $last
+        $O.Piece = New-Object byte[] 4; $O.Have = 0
+    }
+}
+
+function Protect-Manifest($Key, [string]$Blob, [byte[]]$Bytes) {
+    $piece = Protect-Piece (Get-BlobKeys $Key $Blob) $Bytes 0 $true
+    , [byte[]]([Text.Encoding]::ASCII.GetBytes('BJE1') + $Key.Salt + [BitConverter]::GetBytes([int]$Key.Rounds) + $piece)
+}
+# Uses the saved key when it fits, otherwise the password from BLOBJAGER_PASSWORD or the keyboard
+function Unprotect-Manifest($Key, [string]$Blob, [byte[]]$Bytes, [switch]$Ask) {
+    if ($Bytes.Length -lt 76 -or [Text.Encoding]::ASCII.GetString($Bytes, 0, 4) -ne 'BJE1') { throw 'The encrypted list of files is damaged.' }
+    $salt = [byte[]]$Bytes[4..19]
+    $rounds = [BitConverter]::ToInt32($Bytes, 20)
+    if ($rounds -lt 100000 -or $rounds -gt 10000000) { throw 'The encrypted list of files is damaged.' }
+    $piece = New-Object byte[] ($Bytes.Length - 24); [Buffer]::BlockCopy($Bytes, 24, $piece, 0, $piece.Length)
+    if (-not $Key -or [Convert]::ToBase64String($Key.Salt) -ne [Convert]::ToBase64String($salt)) {
+        if (-not $Ask) { throw 'it is encrypted with another password' }
+        $pw = $env:BLOBJAGER_PASSWORD
+        if (-not $pw) { $pw = Read-Password 'Password of this backup' }
+        $Key = New-Key $pw $salt $rounds
+    }
+    try { $plain = Unprotect-Piece (Get-BlobKeys $Key $Blob) $piece 0 $true }
+    catch { throw 'The password is wrong, or the list of files is damaged.' }
+    @{ Key = $Key; Bytes = $plain }
+}
+
+function Read-Password([string]$Prompt) {
+    $secure = Read-Host $Prompt -AsSecureString
+    (New-Object Net.NetworkCredential('', $secure)).Password
+}
+function Enable-Encryption {
+    if (-not (Test-Admin)) { throw 'Changing the encryption needs administrator rights.' }
+    $pw = $env:BLOBJAGER_PASSWORD
+    if (-not $pw) {
+        Write-Host "`nFrom the next backup on, files and their names are encrypted before they leave this computer.`n"
+        Write-Host 'IF YOU LOSE THE PASSWORD, YOUR BACKUPS ARE LOST.' -ForegroundColor Yellow
+        Write-Host 'Nobody can recover it: not BlobJager, not Microsoft. There is no reset.' -ForegroundColor Yellow
+        Write-Host "This computer remembers the key, but you need the password when this computer is broken, stolen or reinstalled."
+        Write-Host "Save the password NOW, somewhere that is not on this computer: a password manager, or paper in a safe place.`n"
+        $pw = Read-Password 'New password (at least 12 characters)'
+        if ((Read-Password 'The same password again') -cne $pw) { throw 'The passwords are not the same. Nothing was changed.' }
+        if ($pw.Length -ge 12 -and (Read-Host "`nType SAVED when the password is stored outside this computer") -cne 'SAVED') { throw 'Encryption was not turned on. Save the password first.' }
+    }
+    if ($pw.Length -lt 12) { throw 'The password needs at least 12 characters. Nothing was changed.' }
+    $key = New-Key $pw (New-RandomBytes 16)
+    Save-Settings (Get-Settings) (Protect-Text (ConvertTo-KeyText $key))
+    Write-Log 'Encryption is on. The next backup is a new full backup. Backups already in Azure stay as they are, unencrypted.' 'OK'
+    Write-Log 'Test it: restore one file on another computer with the password.' 'WARN'
+}
+function Disable-Encryption {
+    if (-not (Test-Admin)) { throw 'Changing the encryption needs administrator rights.' }
+    Save-Settings (Get-Settings) ''
+    Write-Log 'Encryption is off. The next backup is a new full backup. Encrypted backups still need their password.' 'OK'
+}
+
 # ---------------------------------------------------------------- Azure Blob REST
 $script:Http = $null
+$script:Key = $null     # encryption key, or $null when backups are not encrypted
 $script:Dest = $null
 $script:Fatal = $false   # set when Azure itself is the problem, so going on with the next file is pointless
 
 function Connect-Destination($S) {
+    $script:Key = $null
+    if ($S.ContainsKey('Key')) { $script:Key = $S.Key }
     $script:Dest = Get-Destination $S
     if (-not $script:Http) {
         $script:Http = New-Object Net.Http.HttpClient
@@ -678,6 +855,13 @@ function Get-UploadedBlocks([string]$Blob) {
 }
 
 # ---------------------------------------------------------------- backup
+# The key is part of it: with another password, or without one, nothing from earlier backups can be reused
+function Get-DestId([string]$Base, $Key) {
+    $d = "$Base/$env:COMPUTERNAME"
+    if ($Key) { $d += "#$($Key.Id)" }
+    $d
+}
+
 function Get-Plan($Prev, $DestId, $ModeWanted) {
     $month = (Get-Date).ToString('yyyy-MM')
     $usable = $Prev -and $Prev.Dest -eq $DestId -and $Prev.FullId
@@ -685,6 +869,22 @@ function Get-Plan($Prev, $DestId, $ModeWanted) {
     if (-not $usable) { return @{ Kind = 'FULL'; Why = 'no earlier backup in this container' } }
     if ($ModeWanted -eq 'Auto' -and $Prev.FullId.Substring(0, 7) -ne $month) { return @{ Kind = 'FULL'; Why = 'first backup of this month' } }
     @{ Kind = 'DIFF'; Why = "changes since $($Prev.Id)" }
+}
+
+function Read-RemoteManifest([string]$Name, [string]$Id, [switch]$Ask) {
+    $blob = "$Name/_manifests/$Id.tsv.gz.enc"
+    $r = Invoke-Azure 'GET' (Get-BlobUrl $blob '') $null $null
+    if ($r.Ok) {
+        $u = Unprotect-Manifest $script:Key $blob ($r.Response.Content.ReadAsByteArrayAsync().Result) -Ask:$Ask
+        $m = Read-ManifestGz (New-Object IO.MemoryStream -ArgumentList @(, $u.Bytes))
+        $m.Key = $u.Key
+        return $m
+    }
+    $r = Invoke-Azure 'GET' (Get-BlobUrl "$Name/_manifests/$Id.tsv.gz" '') $null $null
+    if (-not $r.Ok) { throw "Backup '$Id' was not found ($($r.Error))." }
+    $m = Read-ManifestGz ($r.Response.Content.ReadAsStreamAsync().Result)
+    $m.Key = $null
+    $m
 }
 
 # The list of the last finished backup: from this computer, or from Azure when that copy is lost or damaged
@@ -700,9 +900,7 @@ function Read-State([string]$DestId) {
     $runs = Get-Runs $env:COMPUTERNAME
     foreach ($id in @($runs | Select-Object -First 3)) {
         try {
-            $r = Invoke-Azure 'GET' (Get-BlobUrl "$env:COMPUTERNAME/_manifests/$id.tsv.gz" '') $null $null
-            if (-not $r.Ok) { throw $r.Error }
-            $m = Read-ManifestGz ($r.Response.Content.ReadAsStreamAsync().Result)
+            $m = Read-RemoteManifest $env:COMPUTERNAME $id
             if ($m.Dest -ne $DestId -or -not $m.FullId) { throw 'it belongs to another container' }
             Write-Log "Using the file list of backup $id from Azure"
             return $m
@@ -736,8 +934,10 @@ function Invoke-Backup {
     $roots = Get-Lines $PathsFile
     if (-not $roots) { throw "Nothing to back up: $PathsFile is empty." }
     $rules = ConvertTo-ExclusionRules (Get-Lines $ExcludeFile)
-    Connect-Destination (Get-Settings)
-    $destId = "$($script:Dest.Base)/$env:COMPUTERNAME"
+    $settings = Get-Settings
+    if ($settings.KeyLost) { throw 'Encryption is on, but its key cannot be read on this computer. Turn encryption on again, or turn it off.' }
+    Connect-Destination $settings
+    $destId = Get-DestId $script:Dest.Base $settings.Key
     $prev = Read-State $destId
     $plan = Get-Plan $prev $destId $Mode
     $id = (Get-Date).ToString('yyyy-MM-dd_HHmmss') + '-' + $plan.Kind
@@ -836,6 +1036,7 @@ function Invoke-Backup {
                 continue
             } finally { if ($src) { $src.Stream.Dispose() } }
             $blob = Get-BlobName $id $p
+            if ($script:Key) { $bytes = Protect-Piece (Get-BlobKeys $script:Key $blob) $bytes 0 $true }
             $job = New-Job 'PUT' (Get-BlobUrl $blob '') $bytes (Get-UploadHeaders) @{ Path = $p; Blob = $blob; Size = $src.Size; Ticks = $src.Ticks }
             Start-Request $job
             $pool.Add($job)
@@ -856,14 +1057,19 @@ function Invoke-Backup {
                 # The block name holds the file's date and size, so blocks of an interrupted upload are only
                 # reused for exactly the same version of the file. Azure keeps them for a week.
                 $have = Get-UploadedBlocks $blob
+                $keys = $null
+                if ($script:Key) { $keys = Get-BlobKeys $script:Key $blob }
                 [long]$at = 0; $n = 0
                 while ($at -lt $src.Size -and -not $blockErr.Text) {
                     $len = [Math]::Min([long]$bs, [long]($src.Size - $at))
                     try { $bytes = Read-Block $src.Stream $len } catch { $blockErr.Text = (Get-RootException $_).Message; break }
-                    $null = $md5.TransformBlock($bytes, 0, $bytes.Length, $null, 0)
+                    if (-not $keys) { $null = $md5.TransformBlock($bytes, 0, $bytes.Length, $null, 0) }
                     $bid = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(('{0:x16}{1:x12}{2:D6}' -f $src.Ticks, $src.Size, $n)))
                     $null = $ids.Append("<Latest>$bid</Latest>")
-                    if ($have[$bid] -ne $len) {
+                    $sent = $len
+                    if ($keys) { $sent = [long](Get-SealedSize $len) }
+                    if ($have[$bid] -ne $sent) {
+                        if ($keys) { $bytes = Protect-Piece $keys $bytes $n (($at + $len) -eq $src.Size) }
                         $job = New-Job 'PUT' (Get-BlobUrl $blob ('comp=block&blockid=' + [Uri]::EscapeDataString($bid))) $bytes $null $null
                         Start-Request $job
                         $pool.Add($job)
@@ -880,7 +1086,7 @@ function Invoke-Backup {
                 $null = $md5.TransformFinalBlock((New-Object byte[] 0), 0, 0)
                 $h = Get-UploadHeaders
                 $h.Remove('x-ms-blob-type')
-                $h['x-ms-blob-content-md5'] = [Convert]::ToBase64String($md5.Hash)
+                if (-not $keys) { $h['x-ms-blob-content-md5'] = [Convert]::ToBase64String($md5.Hash) }   # encrypted pieces have their own check
                 $r = Invoke-Azure 'PUT' (Get-BlobUrl $blob 'comp=blocklist') $Utf8.GetBytes("<?xml version=""1.0"" encoding=""utf-8""?><BlockList>$ids</BlockList>") $h
                 if ($r.Ok) { $r.Response.Dispose(); & $ok $p $blob $src.Size $src.Ticks } else { & $fail $p $r.Error }
             } catch {
@@ -912,7 +1118,10 @@ function Invoke-Backup {
     # The manifest goes last: a run without one is unfinished and never offered for restore
     $tmp = "$StateFile.new"
     Write-ManifestGz $tmp $new
-    $r = Invoke-Azure 'PUT' (Get-BlobUrl "$env:COMPUTERNAME/_manifests/$id.tsv.gz" '') ([IO.File]::ReadAllBytes($tmp)) (Get-UploadHeaders)
+    $listBlob = "$env:COMPUTERNAME/_manifests/$id.tsv.gz"
+    $bytes = [IO.File]::ReadAllBytes($tmp)
+    if ($script:Key) { $listBlob += '.enc'; $bytes = Protect-Manifest $script:Key $listBlob $bytes }
+    $r = Invoke-Azure 'PUT' (Get-BlobUrl $listBlob '') $bytes (Get-UploadHeaders)
     if (-not $r.Ok) { throw "Could not store the file list: $($r.Error)" }
     Complete-File $tmp $StateFile
     [IO.File]::Delete($JournalFile)
@@ -990,7 +1199,8 @@ function Show-Preview {
     Write-Host "`nTotal: $($scan.Files.Count) files, $(Format-Size $total)" -ForegroundColor Green
     if ($scan.CloudOnly.Count) { Write-Host "$($scan.CloudOnly.Count) OneDrive files are online-only and would not be copied" -ForegroundColor Yellow }
     try {
-        $destId = "$((Get-Destination (Get-Settings)).Base)/$env:COMPUTERNAME"
+        $settings = Get-Settings
+        $destId = Get-DestId (Get-Destination $settings).Base $settings.Key
         $prev = Read-State
         $plan = Get-Plan $prev $destId $Mode
         Write-Host "Next backup: $($plan.Kind) ($($plan.Why))"
@@ -1008,15 +1218,18 @@ function Show-Preview {
 # ---------------------------------------------------------------- restore
 function Get-Runs([string]$Name) {
     $prefix = "$Name/_manifests/"
-    $r = @((Get-BlobNames $prefix) | ForEach-Object { $_.Substring($prefix.Length) -replace '\.tsv\.gz$', '' } | Sort-Object -Descending)
+    $r = @((Get-BlobNames $prefix) | ForEach-Object { $_.Substring($prefix.Length) -replace '\.tsv\.gz(\.enc)?$', '' } | Sort-Object -Descending)
     , $r
 }
 
 # Writes a download to disk and checks it. When the connection drops it goes on from where it stopped.
-function Save-Download($Response, [string]$Target, $Entry, [string]$Url) {
+function Save-Download($Response, [string]$Target, $Entry, [string]$Url, $Keys = $null) {
     $null = [IO.Directory]::CreateDirectory((Get-Win32Path $Target.Substring(0, $Target.LastIndexOf('\'))))
     $w = Get-Win32Path $Target
     $want = $Response.Content.Headers.ContentMD5
+    [long]$total = $Entry[1]
+    $opener = $null
+    if ($Keys) { $opener = New-Opener $Keys $Entry[1]; $total = $Response.Content.Headers.ContentLength; $want = $null }
     $md5 = [Security.Cryptography.MD5]::Create()
     $buf = New-Object byte[] 1MB
     [long]$n = 0
@@ -1025,7 +1238,7 @@ function Save-Download($Response, [string]$Target, $Entry, [string]$Url) {
     try {
         while ($true) {
             $why = 'the connection closed early'
-            $in = $null
+            $in = $null; $broken = $false
             [long]$before = $n
             try {
                 $in = $Response.Content.ReadAsStreamAsync().Result
@@ -1034,27 +1247,33 @@ function Save-Download($Response, [string]$Target, $Entry, [string]$Url) {
                     if (-not $read.Wait(300000)) { throw 'no data for 5 minutes' }
                     $c = $read.Result
                     if ($c -le 0) { break }
-                    if ($n + $c -gt $Entry[1]) { $n += $c; break }
-                    $null = $md5.TransformBlock($buf, 0, $c, $null, 0)
-                    $out.Write($buf, 0, $c)
+                    if ($n + $c -gt $total) { $n += $c; break }
+                    if ($opener) {
+                        try { Add-SealedBytes $opener $buf $c $out } catch { $broken = $true; throw }
+                    } else {
+                        $null = $md5.TransformBlock($buf, 0, $c, $null, 0)
+                        $out.Write($buf, 0, $c)
+                    }
                     $n += $c
                 }
             } catch {
                 $e = Get-RootException $_
                 if ($e -is [IO.IOException] -and ($e.HResult -band 0xFFFF) -in 39, 112) { throw 'the disk is full' }
+                if ($broken) { throw $e.Message }   # trying again would give the same bytes
                 $why = $e.Message
             } finally { if ($in) { $in.Dispose() }; $Response.Dispose() }
-            if ($n -ge $Entry[1]) { break }
+            if ($n -ge $total) { break }
             if ($n -gt $before) { $drops = 0 }
             $drops++
-            if ($drops -gt 4) { throw "stopped at $n of $($Entry[1]) bytes: $why" }
+            if ($drops -gt 4) { throw "stopped at $n of $total bytes: $why" }
             Start-Sleep -Seconds 1
             $r = Invoke-Azure 'GET' $Url $null @{ 'x-ms-range' = "bytes=$n-" } 'ResponseHeadersRead'
             if (-not $r.Ok) { throw $r.Error }
             $Response = $r.Response
         }
         $null = $md5.TransformFinalBlock($buf, 0, 0)
-        if ($n -ne $Entry[1]) { throw "size is $n, expected $($Entry[1])" }
+        if ($n -ne $total) { throw "size is $n, expected $total" }
+        if ($opener -and -not $opener.Done) { throw 'the encrypted data is not complete' }
         if ($want -and [Convert]::ToBase64String($want) -ne [Convert]::ToBase64String($md5.Hash)) { throw 'checksum does not match' }
     } finally { $out.Dispose(); $md5.Dispose() }
     if ($Entry[2] -gt 0) { [IO.File]::SetLastWriteTimeUtc($w, (New-Object datetime($Entry[2], [DateTimeKind]::Utc))) }
@@ -1069,9 +1288,7 @@ function Invoke-Restore {
         if (-not $runs) { throw "No backups found for computer '$Computer'." }
         $rid = $runs[0]
     }
-    $r = Invoke-Azure 'GET' (Get-BlobUrl "$Computer/_manifests/$rid.tsv.gz" '') $null $null
-    if (-not $r.Ok) { throw "Backup '$rid' was not found ($($r.Error))." }
-    $m = Read-ManifestGz ($r.Response.Content.ReadAsStreamAsync().Result)
+    $m = Read-RemoteManifest $Computer $rid -Ask
     $dest = [IO.Path]::GetFullPath($RestoreTo).TrimEnd('\')
     # Only * and ? are wildcards; square brackets are common in file names
     $like = $Filter.Replace('`', '``').Replace('[', '`[').Replace(']', '`]')
@@ -1085,7 +1302,9 @@ function Invoke-Restore {
         $t = $job.Tag
         if (-not $r.Ok) { & $bad $t.Path $r.Error }
         else {
-            try { Save-Download $r.Response $t.Target $t.Entry $job.Url; $st.Ok++ }
+            $keys = $null
+            if ($m.Key -and (Test-EncryptedName $t.Entry[0])) { $keys = Get-BlobKeys $m.Key $t.Entry[0] }
+            try { Save-Download $r.Response $t.Target $t.Entry $job.Url $keys; $st.Ok++ }
             catch {
                 if ($script:Fatal) { throw }
                 & $bad $t.Path (Get-RootException $_).Message
@@ -1280,6 +1499,7 @@ function Show-Gui {
     $btTest = & $add 'Button' 716 398 128 28 'Test connection' 'Bottom, Right'
     $null = & $add 'Label' 16 437 100 20 'Container' $b
     $tbCont = & $add 'TextBox' 120 434 180 24 $s.Container $b
+    $btCrypt = & $add 'Button' 716 432 128 28 'Encryption...' 'Bottom, Right'
     $null = & $add 'Label' 310 437 390 20 '(leave empty if the URL already includes it)' $b
     $null = & $add 'Label' 16 471 100 20 'Storage tier' $b
     $cbTier = & $add 'ComboBox' 120 468 110 24 '' $b
@@ -1309,6 +1529,8 @@ function Show-Gui {
             $next = ($task | Get-ScheduledTaskInfo).NextRunTime
             if ($next) { $x += "Scheduled. Next run: $($next.ToString('g'))" } else { $x += 'Scheduled.' }
         } catch { $x += 'Not scheduled yet.' }
+        $k = Get-Settings
+        if ($k.KeyLost) { $x[0] += ' Encryption: THE KEY CANNOT BE READ.' } elseif ($k.Key) { $x[0] += ' Encryption is on: without your password the backups cannot be restored.' } else { $x[0] += ' Encryption is off.' }
         $st = Get-Status
         if ($st) { $x += "Last run $(([datetime]$st.LastRun).ToString('g')): $($st.Result) - $($st.Message)" } else { $x += 'No backup has run yet.' }
         if ([IO.File]::Exists($JournalFile)) { $x[-1] += ' (unfinished: it continues within an hour if scheduled, or click Back up now)' }
@@ -1359,6 +1581,14 @@ function Show-Gui {
     $btNow.Add_Click({ & $guard { & $save; Start-Console '-Action Backup' } })
     $btFull.Add_Click({ & $guard { & $save; Start-Console '-Action Backup -Mode Full' } })
     $btRestore.Add_Click({ & $guard { & $save; Show-RestoreWindow $form $add $say $guard } })
+    $btCrypt.Add_Click({ & $guard {
+                & $save
+                $on = [bool](Get-SavedKeyText)
+                $q = "Encryption is off. Do you want to turn it on?`n`nFiles and their names are then encrypted with your password before they are uploaded.`n`nIF YOU LOSE THE PASSWORD, YOUR BACKUPS ARE LOST. Nobody can recover it. You need it when this computer is broken, stolen or reinstalled, so keep it somewhere else, such as a password manager.`n`nThe next backup is a new full backup."
+                $do = 'EnableEncryption'
+                if ($on) { $q = "Encryption is on. Do you want to turn it off?`n`nEncrypted backups in Azure still need their password. The next backup is a new full backup."; $do = 'DisableEncryption' }
+                if ([Windows.Forms.MessageBox]::Show($form, $q, 'BlobJager', 'YesNo', 'Warning', 'Button2') -eq 'Yes') { Start-Console "-Action $do" }
+            } })
     $btUpdate.Add_Click({ & $guard {
                 $r = Get-LatestRelease
                 if (-not $r.IsNewer) { & $say "BlobJager $AppVersion is up to date."; return }
@@ -1420,9 +1650,9 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 # ---------------------------------------------------------------- start
 $code = 0
 try {
-    if ($Action -in 'Gui', 'Schedule', 'Unschedule', 'Update' -and -not (Test-Admin)) {
+    if ($Action -in 'Gui', 'Schedule', 'Unschedule', 'Update', 'EnableEncryption', 'DisableEncryption' -and -not (Test-Admin)) {
         # Ask Windows for administrator rights (needed for the task and for other users' files)
-        Start-Process (Get-Process -Id $PID).Path -Verb RunAs -ArgumentList "-NoProfile -STA -ExecutionPolicy Bypass -File ""$PSCommandPath"" -Action $Action$(if ($Action -eq 'Update') { ' -Pause' })"
+        Start-Process (Get-Process -Id $PID).Path -Verb RunAs -ArgumentList "-NoProfile -STA -ExecutionPolicy Bypass -File ""$PSCommandPath"" -Action $Action$(if ($Action -in 'Update', 'EnableEncryption', 'DisableEncryption') { ' -Pause' })"
         exit 0
     }
     if ($Action -eq 'CheckUpdate') { Show-UpdateCheck; exit 0 }
@@ -1437,6 +1667,8 @@ try {
         'Schedule' { Install-Schedule }
         'Unschedule' { Uninstall-Schedule }
         'Update' { Update-BlobJager }
+        'EnableEncryption' { Enable-Encryption }
+        'DisableEncryption' { Disable-Encryption }
     }
 } catch {
     $code = 2
