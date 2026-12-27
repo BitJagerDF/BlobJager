@@ -1,6 +1,6 @@
 # BlobJager
 
-A PowerShell module that backs up Windows Servers and Workstations to an Azure Storage Account blob container.
+A PowerShell script with a small window that backs up Windows Servers and Workstations to an Azure Storage Account blob container.
 
 - Users: external, this is a public MIT project. Data in this repository: Public only. Runs on: the user's Windows device.
 
@@ -11,11 +11,23 @@ A PowerShell module that backs up Windows Servers and Workstations to an Azure S
 - Everything here is public: no internal host names, tenant or subscription IDs, real names or work email addresses.
 - The author is BitJager in the license, manifest and docs.
 - Code must run on Windows PowerShell 5.1 as well as PowerShell 7.
-- A new command is one file in `src/BlobJager/Public`, plus its name in `FunctionsToExport` in the manifest.
-- Backups are encrypted before upload, and the encryption key is never stored in Azure.
-- Prefer Entra ID sign-in over storage account keys, with only the access the task needs.
+- The tool is one script, `src/BlobJager.ps1`, so users need nothing else and the update can swap it in one step.
+- The script only starts when it is not dot-sourced; tests load its functions through `tests/Load.ps1`.
+- The release zip must stay `BlobJager-<version>.zip` with a `BlobJager` folder inside: installed copies look for exactly
+  that when they update.
+- The scheduled task runs as SYSTEM: anything it runs must be where only administrators can write.
+- The blob layout and manifest format must stay readable, or old backups can't be restored.
+- All file access goes through `Get-Win32Path` (long paths, odd names). The tests replace it to simulate a drive on Linux.
+- Files that must survive a power cut are written with `Write-FileSafely` or `Complete-File`.
+- Backups are not encrypted by the tool. Say so wherever it matters.
+
+## Release
+- Raise `$AppVersion` in a pull request, merge, then tag the merge commit `v<version>`. `release.yml` does the rest.
 
 ## Pitfalls
+- Without `BLOBJAGER_TEST_AZURITE=1` and Azurite on port 10000, the backup and restore tests are skipped. CI sets it on
+  Windows.
+- A function that returns `, $array` gives one object to a pipeline. Assign it or put it in parentheses first.
 - Verification on Linux can't show Windows behaviour (VSS, ACLs, locked files, Task Scheduler). CI also runs on Windows
   Server 2022 and 2025; test on a real Windows workstation before a release.
 - CI runs on GitHub-hosted runners only. Never point a workflow here at a self-hosted runner, use

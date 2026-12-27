@@ -3,11 +3,12 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_call:
 
 permissions: {}
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 # GitHub-hosted runners only: this repository is public, so a pull request from a fork can run any code.
@@ -32,10 +33,24 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+    env:
+      BLOBJAGER_TEST_AZURITE: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The Azure Storage emulator, for real backups and restores
+      - name: Start Azurite
+        shell: pwsh
+        run: |
+          npm install --global --ignore-scripts azurite@3.38.0
+          $dir = Join-Path $env:RUNNER_TEMP 'azurite'
+          Start-Process cmd.exe -ArgumentList "/c azurite-blob --silent --skipApiVersionCheck --location $dir" -WindowStyle Hidden
+          foreach ($i in 1..60) {
+            if (Test-NetConnection 127.0.0.1 -Port 10000 -InformationLevel Quiet -WarningAction SilentlyContinue) { exit 0 }
+            Start-Sleep -Seconds 1
+          }
+          throw 'Azurite did not start.'
       - name: Windows PowerShell 5.1
         shell: powershell
         run: |
