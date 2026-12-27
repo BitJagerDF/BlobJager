@@ -11,6 +11,8 @@ A PowerShell script with a small window that backs up Windows Servers and Workst
 - Everything here is public: no internal host names, tenant or subscription IDs, real names or work email addresses.
 - The author is BitJager in the license, manifest and docs.
 - Code must run on Windows PowerShell 5.1 as well as PowerShell 7.
+- Keep it simple: setup is three steps and one button. A new option needs a default that is right for most people, and never
+  becomes an extra step.
 - The tool is one script, `src/BlobJager.ps1`, so users need nothing else and the update can swap it in one step.
 - The script only starts when it is not dot-sourced; tests load its functions through `tests/Load.ps1`.
 - The release zip must stay `BlobJager-<version>.zip` with a `BlobJager` folder inside: installed copies look for exactly
@@ -28,6 +30,8 @@ A PowerShell script with a small window that backs up Windows Servers and Workst
 - Raise `$AppVersion` in a pull request, merge, then tag the merge commit `v<version>`. `release.yml` does the rest.
 
 ## Pitfalls
+- `azure-setup.sh` is only tested with a fake `az`. After changing it, run it once in a real Cloud Shell.
+- CI keeps pictures of the window as artifacts. Look at them after changing the layout.
 - Without `BLOBJAGER_TEST_AZURITE=1` and Azurite on port 10000, the backup and restore tests are skipped. CI sets it on
   Windows.
 - A function that returns `, $array` gives one object to a pipeline. Assign it or put it in parentheses first.

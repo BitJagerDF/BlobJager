@@ -116,4 +116,11 @@ Describe 'Backup and restore on Windows' -Skip:($noAzurite -or $notWindows) {
         } finally { $null = Invoke-Tool -Action Unschedule }
         Get-ScheduledTask -TaskName 'BlobJager*' -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
     }
+    It 'draws the window' {
+        $picture = Join-Path $(if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $root }) "window-$($PSVersionTable.PSVersion.Major).png"
+        $PathsFile = "$data\paths.txt"; $ExcludeFile = "$data\exclusions.txt"; $SettingsFile = "$data\settings.json"
+        $StatusFile = "$data\status.json"; $JournalFile = "$data\inprogress.tsv"
+        Show-Gui $picture
+        (Get-Item $picture).Length | Should -BeGreaterThan 5000
+    }
 }

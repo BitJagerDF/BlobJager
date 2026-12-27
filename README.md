@@ -8,26 +8,27 @@ The first run of each month is a full backup; other runs upload only new and cha
 daily scheduled task and a restore function. There is nothing to install: it uses the Windows PowerShell 5.1 that is part
 of Windows, and also runs on PowerShell 7.
 
-Encryption with your own password is optional and off by default: see [Encryption](#encryption-optional).
+## Start in 3 steps
 
-## 1. Prepare Azure (once)
+**1. Prepare Azure.** Open [Azure Cloud Shell](https://shell.azure.com), choose Bash, paste this line and answer the questions:
 
-1. In your storage account, create a private container, for example `backup`.
-2. Next to the container, click **...** > **Generate SAS**. Set the signing method to **Account key** (a user delegation
-   key stops working after 7 days at most). Select the permissions **Read, Create, Write, List**. Leave **Delete** off, so
-   the token cannot delete your backups. Set an expiry date and allow HTTPS only.
-3. Click **Generate SAS token and URL** and copy the **Blob SAS URL** (not just the token).
-4. Storage account > **Data protection**: turn on **soft delete for blobs**. The token can still overwrite files; this lets
-   you undo that.
+    curl -fsSL https://raw.githubusercontent.com/BitJagerDF/BlobJager/main/azure-setup.sh | bash
 
-## 2. Set up the computer
+It creates a private storage account that removes old backups by itself, and prints a URL. Copy the URL.
+([What it does](azure-setup.sh). Prefer to click? See [Prepare Azure by hand](#prepare-azure-by-hand).)
 
-1. Download `BlobJager-<version>.zip` from the [newest release](https://github.com/BitJagerDF/BlobJager/releases/latest),
-   unzip it and double-click `Start-BlobJager.cmd`.
-2. Check the list of paths. `C:\Users` covers every user. On a server, add the data folders you need.
-3. Paste the SAS URL and click **Test connection**.
-4. Click **Preview** to see what takes the most space. Nothing is uploaded.
-5. Click **Save and schedule**, then **Back up now** for the first full backup.
+**2. Download BlobJager.** Get the zip from the [newest release](https://github.com/BitJagerDF/BlobJager/releases/latest),
+unzip it and double-click `Start-BlobJager.cmd`.
+
+**3. Paste the URL and click Start backing up.** That's all. It checks the connection, makes the first backup and repeats
+it every day. By default it backs up `C:\Users`: everybody's files. On a server, add your data folders first.
+
+More computers? Repeat steps 2 and 3 with the same URL; each computer gets its own folder. Anybody with the URL can read all
+of them, so use a separate storage account for computers that must not see each other's files.
+
+Want to encrypt your backups with your own password? Read [Encryption](#encryption-optional) and turn it on before step 3.
+
+## Good to know
 
 The task runs daily as SYSTEM, also when nobody is signed in. If the computer was off at that time, it runs once it is
 back on.
@@ -121,16 +122,30 @@ one. Your settings stay. The old script is kept next to the new one as `BlobJage
 It never contacts GitHub on its own and never updates by itself. The checksum catches a damaged download. It does not
 protect you if somebody takes over the GitHub repository; the script is not signed.
 
+## Prepare Azure by hand
+
+Only if you don't use the line in step 1:
+
+1. In your storage account, create a private container, for example `backup`.
+2. Next to the container, click **...** > **Generate SAS**. Set the signing method to **Account key** (a user delegation
+   key stops working after 7 days at most). Select the permissions **Read, Create, Write, List**. Leave **Delete** off, so
+   the token cannot delete your backups. Set an expiry date and allow HTTPS only.
+3. Click **Generate SAS token and URL** and copy the **Blob SAS URL** (not just the token).
+4. Storage account > **Data protection**: turn on **soft delete for blobs**. The token can still overwrite files; this lets
+   you undo that.
+5. Set up the removal of old backups, below.
+
 ## Removing old backups
 
-The script never deletes anything in Azure. Let Azure do it: storage account > **Lifecycle management** > add a rule that
+BlobJager never deletes anything in Azure. The line in step 1 lets Azure do it. By hand: storage account > **Lifecycle management** > add a rule that
 deletes blobs in this container some days after they were last modified. Daily backups depend on that month's full backup,
 so add 31 days to what you want to keep: use 121 to be able to go back 90 days.
 
 ## If something goes wrong
 
 - If the token is refused or no backup has worked for 3 days, a note called `BACKUP PROBLEM - read me.txt` appears on the
-  desktop. It also appears after a backup when the token expires within 14 days.
+  desktop. It also appears after a backup when the token expires within 14 days. For a new URL, run the line of step 1 again,
+  paste the URL and click **Save changes**.
 - Logs: `C:\ProgramData\BlobJager\logs`
 - If Windows does not let it start, open PowerShell as administrator, go to the unzipped folder and run:
 

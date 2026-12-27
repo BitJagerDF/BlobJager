@@ -355,7 +355,7 @@ function Save-Settings($S, $KeyText = $null) {
 
 # Splits the SAS URL into a container address and a token, and reads the expiry date
 function Get-Destination($S) {
-    if (-not $S.SasUrl) { throw 'No SAS URL has been set yet.' }
+    if (-not $S.SasUrl) { throw 'Paste the URL from Azure first (step 1).' }
     $uri = $null
     if (-not [Uri]::TryCreate($S.SasUrl.Trim(), [UriKind]::Absolute, [ref]$uri) -or $uri.Query.Length -lt 2) {
         throw 'The SAS URL should look like https://ACCOUNT.blob.core.windows.net/...?sv=...&sig=...'
@@ -1453,7 +1453,8 @@ function Start-Console([string]$Arguments) {
     Start-Process $exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File ""$PSCommandPath"" $Arguments$dd -Pause"
 }
 
-function Show-Gui {
+# With $Picture it only saves a picture of the window: the tests use that
+function Show-Gui([string]$Picture) {
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
     [Windows.Forms.Application]::EnableVisualStyles()
     $s = Get-Settings
@@ -1479,61 +1480,64 @@ function Show-Gui {
     $say = { param($text, $icon = 'Information') $null = [Windows.Forms.MessageBox]::Show($form, $text, 'BlobJager', 'OK', $icon) }
     $crlf = { param($t) ($t -replace "`r?`n", "`r`n").TrimEnd() + "`r`n" }
 
-    $null = & $add 'Label' 16 14 500 18 'Back up these files and folders (one per line)'
-    $tbPaths = & $add 'TextBox' 16 34 690 130 '' 'Top, Left, Right'
-    $btFolder = & $add 'Button' 716 34 128 28 'Add folder...' 'Top, Right'
-    $btFiles = & $add 'Button' 716 66 128 28 'Add files...' 'Top, Right'
-    $btUser = & $add 'Button' 716 98 128 28 'Add all users' 'Top, Right'
-    $null = & $add 'Label' 16 176 500 18 'Skip these (one pattern per line, # = comment)'
-    $tbEx = & $add 'TextBox' 16 196 690 190 '' 'Top, Bottom, Left, Right'
-    $btDef = & $add 'Button' 716 196 128 28 'Reset to defaults' 'Top, Right'
-    $btPreview = & $add 'Button' 716 228 128 28 'Preview' 'Top, Right'
+    $bold = New-Object Drawing.Font('Segoe UI', 9, [Drawing.FontStyle]::Bold)
+    $l1 = & $add 'Label' 16 14 690 18 '1. Paste the URL from Azure (Blob SAS URL)'
+    $tbSas = & $add 'TextBox' 16 34 690 24 $s.SasUrl 'Top, Left, Right'
+    $tbSas.UseSystemPasswordChar = $true
+    $btTest = & $add 'Button' 716 32 128 28 'Test connection' 'Top, Right'
+    $l2 = & $add 'Label' 16 70 690 18 '2. Choose what to back up (one file or folder per line)'
+    $tbPaths = & $add 'TextBox' 16 90 690 92 '' 'Top, Left, Right'
+    $btFolder = & $add 'Button' 716 90 128 28 'Add folder...' 'Top, Right'
+    $btFiles = & $add 'Button' 716 122 128 28 'Add files...' 'Top, Right'
+    $btUser = & $add 'Button' 716 154 128 28 'Add all users' 'Top, Right'
+    $null = & $add 'Label' 16 194 690 18 'Options: the defaults are fine. Skip these (one pattern per line, # = comment)'
+    $tbEx = & $add 'TextBox' 16 214 690 166 '' 'Top, Bottom, Left, Right'
+    $btDef = & $add 'Button' 716 214 128 28 'Reset to defaults' 'Top, Right'
+    $btPreview = & $add 'Button' 716 246 128 28 'Preview' 'Top, Right'
     foreach ($t in $tbPaths, $tbEx) { $t.Multiline = $true; $t.ScrollBars = 'Both'; $t.WordWrap = $false; $t.AcceptsReturn = $true }
     $tbPaths.Text = & $crlf ([IO.File]::ReadAllText($PathsFile))
     $tbEx.Text = & $crlf ([IO.File]::ReadAllText($ExcludeFile))
 
     $b = 'Bottom, Left'
-    $null = & $add 'Label' 16 403 90 20 'Blob SAS URL' $b
-    $tbSas = & $add 'TextBox' 120 400 586 24 $s.SasUrl 'Bottom, Left, Right'
-    $tbSas.UseSystemPasswordChar = $true
-    $btTest = & $add 'Button' 716 398 128 28 'Test connection' 'Bottom, Right'
-    $null = & $add 'Label' 16 437 100 20 'Container' $b
-    $tbCont = & $add 'TextBox' 120 434 180 24 $s.Container $b
-    $btCrypt = & $add 'Button' 716 432 128 28 'Encryption...' 'Bottom, Right'
-    $null = & $add 'Label' 310 437 390 20 '(leave empty if the URL already includes it)' $b
-    $null = & $add 'Label' 16 471 100 20 'Storage tier' $b
-    $cbTier = & $add 'ComboBox' 120 468 110 24 '' $b
+    $null = & $add 'Label' 16 395 90 20 'Run daily at' $b
+    $dtTime = & $add 'DateTimePicker' 110 392 70 24 '' $b
+    $dtTime.Format = 'Custom'; $dtTime.CustomFormat = 'HH:mm'; $dtTime.ShowUpDown = $true
+    $dtTime.Value = [datetime]::Today.Add([TimeSpan]::Parse($s.Time))
+    $null = & $add 'Label' 200 395 80 20 'Storage tier' $b
+    $cbTier = & $add 'ComboBox' 282 392 90 24 '' $b
     $cbTier.DropDownStyle = 'DropDownList'
     $cbTier.Items.AddRange(@('Default', 'Hot', 'Cool', 'Cold'))
     $cbTier.SelectedItem = $s.Tier
     if ($cbTier.SelectedIndex -lt 0) { $cbTier.SelectedIndex = 0 }
-    $null = & $add 'Label' 256 471 90 20 'Run daily at' $b
-    $dtTime = & $add 'DateTimePicker' 346 468 80 24 '' $b
-    $dtTime.Format = 'Custom'; $dtTime.CustomFormat = 'HH:mm'; $dtTime.ShowUpDown = $true
-    $dtTime.Value = [datetime]::Today.Add([TimeSpan]::Parse($s.Time))
-    $null = & $add 'Label' 436 471 400 20 'Full backup on the first run of each month, changes on other days' $b
+    $null = & $add 'Label' 392 395 200 20 'Container (if not in the URL)' $b
+    $tbCont = & $add 'TextBox' 594 392 112 24 $s.Container $b
+    $btCrypt = & $add 'Button' 716 390 128 28 'Encryption...' 'Bottom, Right'
 
-    $btSave = & $add 'Button' 16 508 100 32 'Save' $b
-    $btSched = & $add 'Button' 122 508 140 32 'Save and schedule' $b
-    $btUnsched = & $add 'Button' 268 508 130 32 'Remove schedule' $b
-    $btNow = & $add 'Button' 404 508 110 32 'Back up now' $b
-    $btFull = & $add 'Button' 520 508 130 32 'Full backup now' $b
-    $btRestore = & $add 'Button' 716 508 128 32 'Restore...' 'Bottom, Right'
-    $lbStatus = & $add 'Label' 16 552 690 56 '' 'Bottom, Left, Right'
-    $btUpdate = & $add 'Button' 716 552 128 28 'Check for updates' 'Bottom, Right'
+    $l3 = & $add 'Label' 16 432 690 18 '3. Start' $b
+    foreach ($l in $l1, $l2, $l3) { $l.Font = $bold }
+    $btStart = & $add 'Button' 16 454 200 40 'Start backing up' $b
+    $btStart.Font = $bold
+    $btNow = & $add 'Button' 226 454 120 40 'Back up now' $b
+    $btFull = & $add 'Button' 356 454 130 40 'Full backup now' $b
+    $btUnsched = & $add 'Button' 496 454 130 40 'Stop daily backups' $b
+    $btRestore = & $add 'Button' 716 454 128 40 'Restore...' 'Bottom, Right'
+    $lbStatus = & $add 'Label' 16 512 690 96 '' 'Bottom, Left, Right'
+    $btUpdate = & $add 'Button' 716 512 128 28 'Check for updates' 'Bottom, Right'
 
     $refresh = {
         $x = @()
         try {
             $task = Get-ScheduledTask -TaskName $AppName -ErrorAction Stop
             $next = ($task | Get-ScheduledTaskInfo).NextRunTime
-            if ($next) { $x += "Scheduled. Next run: $($next.ToString('g'))" } else { $x += 'Scheduled.' }
-        } catch { $x += 'Not scheduled yet.' }
+            if ($next) { $x += "Backs up every day. Next: $($next.ToString('g'))." } else { $x += 'Backs up every day.' }
+            $btStart.Text = 'Save changes'; $ready = $true
+        } catch { $x += 'Not started yet.'; $btStart.Text = 'Start backing up'; $ready = $false }
+        foreach ($c in $btNow, $btFull, $btUnsched) { $c.Enabled = $ready }
         $k = Get-Settings
         if ($k.KeyLost) { $x[0] += ' Encryption: THE KEY CANNOT BE READ.' } elseif ($k.Key) { $x[0] += ' Encryption is on: without your password the backups cannot be restored.' } else { $x[0] += ' Encryption is off.' }
         $st = Get-Status
         if ($st) { $x += "Last run $(([datetime]$st.LastRun).ToString('g')): $($st.Result) - $($st.Message)" } else { $x += 'No backup has run yet.' }
-        if ([IO.File]::Exists($JournalFile)) { $x[-1] += ' (unfinished: it continues within an hour if scheduled, or click Back up now)' }
+        if ([IO.File]::Exists($JournalFile)) { $x[-1] += ' (unfinished: it continues by itself within an hour)' }
         try {
             $e = (Get-Destination @{ SasUrl = $tbSas.Text; Container = $tbCont.Text; Tier = '' }).Expires
             if ($e) { $x += "SAS token expires $($e.ToString('g'))" }
@@ -1567,17 +1571,19 @@ function Show-Gui {
     $btUser.Add_Click({ & $append @((Split-Path -Parent $env:PUBLIC)) })
     $btDef.Add_Click({ $tbEx.Text = & $crlf $DefaultExclusions })
     $btPreview.Add_Click({ & $guard { & $save; Start-Console '-Action Preview' } })
-    $btSave.Add_Click({ & $guard { & $save; & $say 'Saved.' } })
     $btTest.Add_Click({ & $guard { Test-Destination (& $current); & $say 'Connection works: writing, reading and listing all succeeded.' } })
-    $btSched.Add_Click({ & $guard {
+    # One button for everything: check, save, schedule, and the first backup
+    $btStart.Add_Click({ & $guard {
                 & $save
-                if (-not (Get-Lines $PathsFile)) { throw 'Add at least one file or folder first.' }
+                if (-not (Get-Lines $PathsFile)) { throw 'Choose at least one file or folder first (step 2).' }
                 Test-Destination (& $current)
                 Install-Schedule
                 & $refresh
-                & $say "Scheduled every day at $($dtTime.Value.ToString('HH:mm')). If the PC is off at that time, it runs as soon as it is back on."
+                $done = "Backups run every day at $($dtTime.Value.ToString('HH:mm')). If the computer is off then, they run when it is back on."
+                if ([IO.File]::Exists($StateFile)) { & $say "Saved. $done" }
+                else { Start-Console '-Action Backup'; & $say "$done`n`nThe first backup has started in its own window. It can take hours. If it is cut off, it continues by itself." }
             } })
-    $btUnsched.Add_Click({ & $guard { Uninstall-Schedule; & $refresh; & $say 'The schedule was removed. Your backups in Azure are untouched.' } })
+    $btUnsched.Add_Click({ & $guard { Uninstall-Schedule; & $refresh; & $say 'Daily backups have stopped. Your backups in Azure are untouched.' } })
     $btNow.Add_Click({ & $guard { & $save; Start-Console '-Action Backup' } })
     $btFull.Add_Click({ & $guard { & $save; Start-Console '-Action Backup -Mode Full' } })
     $btRestore.Add_Click({ & $guard { & $save; Show-RestoreWindow $form $add $say $guard } })
@@ -1597,7 +1603,13 @@ function Show-Gui {
             } })
     $form.Add_Activated({ & $refresh })
     # The console is only hidden once the window is really there
-    $form.Add_Shown({ $tbPaths.SelectionLength = 0; & $refresh; [BlobJagerNative]::ShowConsole($false) })
+    $form.Add_Shown({ $tbPaths.SelectionLength = 0; & $refresh;
+            if ($Picture) {
+                $bmp = New-Object Drawing.Bitmap($form.Width, $form.Height)
+                $form.DrawToBitmap($bmp, (New-Object Drawing.Rectangle(0, 0, $form.Width, $form.Height)))
+                $bmp.Save($Picture); $bmp.Dispose(); $form.Close()
+            } else { [BlobJagerNative]::ShowConsole($false) }
+        })
     $null = $form.ShowDialog()
 }
 
