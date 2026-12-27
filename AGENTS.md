@@ -16,8 +16,10 @@ A PowerShell module that backs up Windows Servers and Workstations to an Azure S
 - Prefer Entra ID sign-in over storage account keys, with only the access the task needs.
 
 ## Pitfalls
-- Verification on Linux can't show Windows behaviour (VSS, ACLs, locked files, Task Scheduler). Test that on a real
-  Windows machine before a release.
+- Verification on Linux can't show Windows behaviour (VSS, ACLs, locked files, Task Scheduler). CI also runs on Windows
+  Server 2022 and 2025; test on a real Windows workstation before a release.
+- CI runs on GitHub-hosted runners only. Never point a workflow here at a self-hosted runner, use
+  `pull_request_target`, or give a pull request workflow secrets: anybody can open a pull request from a fork.
 
 ## Done means
 - For backup changes: a file backed up from Windows is restored from the container and its hash matches the original.
