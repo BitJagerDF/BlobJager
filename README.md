@@ -38,6 +38,9 @@ Run lint, tests and a smoke test before every commit. The tools are downloaded t
 ./verify.sh     # Linux, also without PowerShell
 ```
 
+Every pull request runs the same checks on Linux and on Windows Server 2022 and 2025, with Windows PowerShell 5.1 and
+PowerShell 7.
+
 ## License
 
 [MIT](LICENSE) © BitJager
