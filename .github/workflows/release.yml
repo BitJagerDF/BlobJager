@@ -1,0 +1,40 @@
+name: release
+# Push a tag such as v1.2.3 on main. The version in src/BlobJager.ps1 must already be 1.2.3.
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+concurrency:
+  group: release
+
+jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  release:
+    needs: verify
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag must be on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - name: Build the package; its version must match the tag
+        run: |
+          ./verify.sh
+          test -f "dist/BlobJager-${GITHUB_REF_NAME#v}.zip"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "dist/BlobJager-${GITHUB_REF_NAME#v}.zip" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "BlobJager ${GITHUB_REF_NAME#v}"

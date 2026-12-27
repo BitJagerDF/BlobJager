@@ -3,6 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+tests/azure-setup.test.sh
+
 version=7.7.1
 case "$(uname -m)" in
   x86_64)        arch=x64;   sha=a65a8c81e51dbc4d4f492c737b0a0c635444107748bfb470b04819932dde79eb ;;

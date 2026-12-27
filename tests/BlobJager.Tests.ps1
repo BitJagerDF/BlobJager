@@ -1,26 +1,51 @@
-BeforeAll {
-    $script:moduleRoot = Join-Path -Path $PSScriptRoot -ChildPath '../src/BlobJager'
-    $script:manifestPath = Join-Path -Path $moduleRoot -ChildPath 'BlobJager.psd1'
-    Import-Module -Name $manifestPath -Force
+BeforeAll { . (Join-Path $PSScriptRoot 'Load.ps1') }
+
+Describe 'Exclusions' {
+    BeforeAll { $rules = ConvertTo-ExclusionRules @('AppData', '*.tmp', '?:\Users\*\.*', 'C:\Data\**\cache') }
+
+    It 'matches the name <Name>: <Expected>' -TestCases @(
+        @{ Name = 'appdata'; Expected = $true }
+        @{ Name = 'x.tmp'; Expected = $true }
+        @{ Name = 'x.tmp.txt'; Expected = $false }
+    ) { $rules.Name.IsMatch($Name) | Should -Be $Expected }
+
+    It 'matches the path <Path>: <Expected>' -TestCases @(
+        @{ Path = 'C:\Users\me\.ssh'; Expected = $true }
+        @{ Path = 'C:\Users\me\Documents\.git'; Expected = $false }
+        @{ Path = 'C:\Data\a\b\cache'; Expected = $true }
+    ) { $rules.Path.IsMatch($Path) | Should -Be $Expected }
 }
 
-AfterAll {
-    Remove-Module -Name BlobJager -Force -ErrorAction SilentlyContinue
+Describe 'SAS URL' {
+    It 'adds the container and reads the expiry date' {
+        $d = Get-Destination @{ SasUrl = 'https://x.blob.core.windows.net/?sv=1&se=2030-01-02T03%3A04%3A05Z&sig=a'; Container = 'backup'; Tier = 'Cool' }
+        $d.Base | Should -Be 'https://x.blob.core.windows.net/backup'
+        $d.Expires.ToUniversalTime().ToString('s') | Should -Be '2030-01-02T03:04:05'
+    }
+    It 'refuses <Url>' -TestCases @(
+        @{ Url = 'http://x.blob.core.windows.net/backup?sig=a' }
+        @{ Url = 'https://x.blob.core.windows.net/backup?sv=1' }
+        @{ Url = 'https://x.blob.core.windows.net/?sig=a' }
+        @{ Url = '' }
+    ) { { Get-Destination @{ SasUrl = $Url; Container = ''; Tier = '' } } | Should -Throw }
 }
 
-Describe 'BlobJager module' {
-    It 'has a valid manifest' {
-        (Test-ModuleManifest -Path $manifestPath).Name | Should -Be 'BlobJager'
+Describe 'Backup plan' {
+    It 'is full without an earlier backup' { (Get-Plan $null 'd' 'Auto').Kind | Should -Be 'FULL' }
+    It 'is full in a new month' { (Get-Plan @{ Dest = 'd'; Id = 'x'; FullId = '2000-01-01_000000-FULL' } 'd' 'Auto').Kind | Should -Be 'FULL' }
+    It 'is a difference later in the month' {
+        (Get-Plan @{ Dest = 'd'; Id = 'x'; FullId = (Get-Date).ToString('yyyy-MM') + '-01_000000-FULL' } 'd' 'Auto').Kind | Should -Be 'DIFF'
     }
+}
 
-    It 'supports Windows PowerShell 5.1' {
-        (Test-ModuleManifest -Path $manifestPath).PowerShellVersion | Should -Be ([version]'5.1')
-    }
-
-    It 'exports exactly the functions in Public' {
-        $expected = @(Get-ChildItem -Path (Join-Path $moduleRoot 'Public') -Filter '*.ps1' -File |
-                ForEach-Object BaseName | Sort-Object)
-        $actual = @((Get-Module -Name BlobJager).ExportedFunctions.Keys | Sort-Object)
-        ($actual -join ',') | Should -Be ($expected -join ',')
+Describe 'Manifest' {
+    It 'reads back what it wrote' {
+        $m = @{ Dest = 'd'; Id = 'i'; FullId = 'f'; Files = (New-FileMap) }
+        $m.Files['C:\a b.txt'] = @('PC/i/C/a b.txt', [long]5, [long]7)
+        $file = Join-Path $TestDrive 'm.gz'
+        Write-ManifestGz $file $m
+        $r = Read-ManifestGz ([IO.File]::OpenRead($file))
+        $r.FullId | Should -Be 'f'
+        $r.Files['c:\A B.txt'] | Should -Be @('PC/i/C/a b.txt', 5, 7)
     }
 }

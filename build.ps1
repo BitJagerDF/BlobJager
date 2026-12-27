@@ -36,8 +36,11 @@ foreach ($tool in $tools) {
 
 Write-Output '== Lint'
 $settings = Join-Path $PSScriptRoot 'PSScriptAnalyzerSettings.psd1'
-$issues = @(foreach ($target in 'src', 'tests', 'build.ps1') {
-        Invoke-ScriptAnalyzer -Path (Join-Path $PSScriptRoot $target) -Recurse -Settings $settings
+$issues = @(foreach ($target in 'src', 'tests', 'build.ps1', 'package.ps1') {
+        # This rule doesn't follow variables from BeforeAll into It
+        $skip = @(if ($target -eq 'tests') { 'PSUseDeclaredVarsMoreThanAssignments' })
+        Invoke-ScriptAnalyzer -Path (Join-Path $PSScriptRoot $target) -Recurse -Settings $settings |
+            Where-Object RuleName -NotIn $skip
     })
 if ($issues.Count -gt 0) {
     $issues | Format-Table -AutoSize | Out-String | Write-Output
@@ -50,10 +53,15 @@ if ($result.Result -ne 'Passed' -or $result.PassedCount -eq 0) {
     throw "Tests did not pass: $($result.FailedCount) failed, $($result.PassedCount) passed."
 }
 
-Write-Output '== Smoke test: import in a new process'
+Write-Output '== Smoke test: package it and start the packaged script'
+$zip = & (Join-Path $PSScriptRoot 'package.ps1')
+$unpacked = Join-Path $PSScriptRoot 'dist/smoke'
+if (Test-Path $unpacked) { Remove-Item $unpacked -Recurse -Force }
+Expand-Archive -Path $zip -DestinationPath $unpacked
 $shell = (Get-Process -Id $PID).Path
-$module = Join-Path $PSScriptRoot 'src/BlobJager/BlobJager.psd1'
-& $shell -NoProfile -NonInteractive -Command "`$ErrorActionPreference = 'Stop'; Import-Module '$module'; (Get-Module BlobJager).Version.ToString()"
-if ($LASTEXITCODE -ne 0) { throw 'The module does not import.' }
+$version = & $shell -NoProfile -NonInteractive -File (Join-Path $unpacked 'BlobJager/BlobJager.ps1') -Action Version
+if ($LASTEXITCODE -ne 0 -or (Split-Path $zip -Leaf) -ne "BlobJager-$version.zip") { throw "The packaged script does not start, or its version '$version' is not that of $zip." }
+Remove-Item $unpacked -Recurse -Force
+Write-Output "BlobJager $version"
 
 Write-Output 'Verified.'
