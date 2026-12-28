@@ -1,0 +1,25 @@
+name: versions
+# A red run means a tool that is pinned in a script has a newer release. See check-versions.sh.
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: versions
+
+jobs:
+  versions:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./check-versions.sh
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -6,6 +6,8 @@ A PowerShell script with a small window that backs up Windows Servers and Workst
 
 ## Commands
 - Verify everything (run before every commit): `./verify.sh` on Linux, `./build.ps1` on Windows
+- After changing a shell script or workflow: `./scan.sh` (Linux)
+- Are the pinned tools current? `./check-versions.sh`; CI runs it every Monday
 
 ## Conventions
 - Everything here is public: no internal host names, tenant or subscription IDs, real names or work email addresses.
@@ -31,7 +33,11 @@ A PowerShell script with a small window that backs up Windows Servers and Workst
 ## Release
 - Raise `$AppVersion` in a pull request, merge, then tag the merge commit `v<version>`. `release.yml` does the rest.
 
+- Published releases are immutable: a mistake needs a new version.
+
 ## Pitfalls
+- Dependabot updates the actions and `tests/emulator`. A tool pinned anywhere else needs a line in `check-versions.sh`.
+- CodeQL and zizmor only read the workflows; neither knows PowerShell. Review `src` by hand for security.
 - `azure-setup.sh` creates accounts, which the emulator can't: `tests/azure-setup.test.sh` fakes those commands and, with
   `BLOBJAGER_TEST_AZURITE=1`, runs the container, policy and URL commands for real. After changing how it creates the
   account, run it once in a real Cloud Shell.

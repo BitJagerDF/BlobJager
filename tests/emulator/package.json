@@ -1,0 +1,10 @@
+{
+  "name": "blobjager-emulator",
+  "description": "The Azure Storage emulator for the tests. Not part of the tool.",
+  "private": true,
+  "license": "MIT",
+  "dependencies": {
+    "azurite": "3.38.0",
+    "esbuild": "0.28.2"
+  }
+}

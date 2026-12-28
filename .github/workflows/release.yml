@@ -11,7 +11,8 @@ concurrency:
 
 jobs:
   verify:
-    uses: ./.github/workflows/ci.yml
+    # A workflow is always taken from the same commit, so ./ is safe here
+    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
 
