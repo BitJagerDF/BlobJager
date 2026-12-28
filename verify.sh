@@ -15,7 +15,8 @@ esac
 dir=".tools/pwsh-$version-$arch"
 if [ ! -x "$dir/pwsh" ]; then
   mkdir -p "$dir"
-  curl -fsSL -o "$dir.tar.gz" \
+  # GitHub sometimes refuses a download for a moment, with a 403
+  curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "$dir.tar.gz" \
     "https://github.com/PowerShell/PowerShell/releases/download/v$version/powershell-$version-linux-$arch.tar.gz"
   echo "$sha  $dir.tar.gz" | sha256sum -c -
   tar -xzf "$dir.tar.gz" -C "$dir"

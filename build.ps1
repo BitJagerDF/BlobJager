@@ -24,7 +24,11 @@ foreach ($tool in $tools) {
         New-Item -ItemType Directory -Path $folder -Force | Out-Null
         $zip = "$folder.zip"
         $uri = "https://www.powershellgallery.com/api/v2/package/$($tool.Name)/$($tool.Version)"
-        Invoke-WebRequest -Uri $uri -OutFile $zip -UseBasicParsing
+        # A download is sometimes refused for a moment
+        for ($try = 1; ; $try++) {
+            try { Invoke-WebRequest -Uri $uri -OutFile $zip -UseBasicParsing; break }
+            catch { if ($try -ge 5) { throw }; Start-Sleep -Seconds 5 }
+        }
         if ((Get-FileHash -Path $zip -Algorithm SHA256).Hash -ne $tool.Sha256) {
             throw "Checksum mismatch for $($tool.Name) $($tool.Version)."
         }
