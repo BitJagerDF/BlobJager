@@ -74,6 +74,13 @@ Describe 'Backup and restore on Windows' -Skip:($noAzurite -or $notWindows) {
         $run2.Text | Should -Match 'DIFF finished: 1 files'
         $runs.Count | Should -Be 2
     }
+    It 'tests a restore after the first backup only' {
+        $run1.Text | Should -Match 'Restore test: 5 files restored correctly, 5 compared with the originals'
+        $run2.Text | Should -Not -Match 'Restore test'
+        "$data\restore-test" | Should -Not -Exist
+        $r = Invoke-Tool -Action TestRestore
+        $r.Code | Should -Be 0 -Because $r.Text
+    }
     It 'restores the newest state' {
         (Invoke-Tool -Action Restore -RestoreTo "$root\new").Code | Should -Be 0
         Get-Tree "$root\new\$inside" | Should -Be $second
@@ -122,7 +129,7 @@ Describe 'Backup and restore on Windows' -Skip:($noAzurite -or $notWindows) {
         $StatusFile = "$data\status.json"; $JournalFile = "$data\inprogress.tsv"
         Show-Gui $picture
         (Get-Item $picture).Length | Should -BeGreaterThan 5000
-        foreach ($n in 'restore', 'types', 'skipped') { (Get-Item ($picture -replace '\.png$', "-$n.png")).Length | Should -BeGreaterThan 3000 }
+        foreach ($n in 'restore', 'types', 'skipped', 'alarm') { (Get-Item ($picture -replace '\.png$', "-$n.png")).Length | Should -BeGreaterThan 3000 }
         # The example in the window for file types ends up in the saved list
         @(Get-Lines $ExcludeFile | ForEach-Object { $_ } | Where-Object { $_ -like '*\**\*.iso' -or $_ -like '*\**\*.mp4' }).Count | Should -Be 2
     }
