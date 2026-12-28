@@ -59,7 +59,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'Continue'
 
 # The release workflow refuses a tag that differs from this version
-$AppVersion = '1.0.0'
+$AppVersion = '1.1.0'
 if ($Action -eq 'Version') { $AppVersion; exit 0 }
 
 # ---------------------------------------------------------------- constants
@@ -595,7 +595,7 @@ function Receive-Job2($Job) {
         $res.Dispose()
         if ($code -eq 401 -or $code -eq 403) {
             $script:Fatal = $true
-            throw "Azure refused the SAS token ($why). It may have expired, lack permissions (needs Read, Create, Write, List), or be limited to another IP address."
+            throw "Azure refused the SAS token ($why). It may have expired, been replaced by a newer one, lack permissions (needs Read, Create, Write, List), or be limited to another IP address."
         }
         if ($x -eq 'ContainerNotFound') { $script:Fatal = $true; throw 'The container does not exist. Create it in the Azure portal first.' }
         if ($code -ne 408 -and $code -ne 429 -and $code -lt 500) { return @{ Ok = $false; Code = $code; Response = $null; Error = $why } }
@@ -1453,6 +1453,65 @@ function Start-Console([string]$Arguments) {
     Start-Process $exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File ""$PSCommandPath"" $Arguments$dd -Pause"
 }
 
+$TierInfo = @{
+    Default = 'Default: the setting of your storage account, normally Hot. Fine if you are not sure.'
+    Hot     = 'Hot: costs the most to store and the least to upload and restore. For backups you keep less than a month.'
+    Cool    = 'Cool: cheaper to store, but uploading and restoring cost more. You pay at least 30 days for every file. For backups you keep for months.'
+    Cold    = 'Cold: the cheapest to store and the most expensive to upload and restore. You pay at least 90 days for every file. For backups you hope never to need.'
+}
+
+# Colours of the window
+function Get-Colors {
+    $c = @{}
+    $hex = @{ Ink = '#0d1117'; Orange = '#e98324'; Blue = '#2f6fb8'; BlueDark = '#245a98'; BlueSoft = '#eaf2fb'; Page = '#f6f8fb'; White = '#ffffff'
+        Line = '#c9d1dc'; Text = '#1b222c'; TextSoft = '#4a5563'; OnDark = '#f3f6fa'; OnDarkSoft = '#aeb9c7'
+    }
+    foreach ($k in $hex.Keys) { $c[$k] = [Drawing.ColorTranslator]::FromHtml($hex[$k]) }
+    $c
+}
+function Set-ButtonLook($Button, $Colors, [switch]$Primary) {
+    $Button.FlatStyle = 'Flat'
+    $Button.UseVisualStyleBackColor = $false
+    $Button.BackColor = $Colors.White; $Button.ForeColor = $Colors.BlueDark
+    $Button.FlatAppearance.BorderColor = $Colors.Line
+    $Button.FlatAppearance.MouseOverBackColor = $Colors.BlueSoft
+    if ($Primary) {
+        $Button.BackColor = $Colors.Blue; $Button.ForeColor = $Colors.White
+        $Button.FlatAppearance.BorderColor = $Colors.Blue
+        $Button.FlatAppearance.MouseOverBackColor = $Colors.BlueDark
+    }
+}
+# Dark bar with an orange line. Returns the area below it, where everything else goes
+function Add-Header($Form, $Colors, [string]$Title, [string]$Text) {
+    $Form.BackColor = $Colors.Page; $Form.ForeColor = $Colors.Text
+    $w = $Form.ClientSize.Width
+    $bar = New-Object Windows.Forms.Panel
+    $bar.Size = New-Object Drawing.Size($w, 53); $bar.BackColor = $Colors.Ink; $bar.Anchor = 'Top, Left, Right'
+    $line = New-Object Windows.Forms.Panel
+    $line.Location = New-Object Drawing.Point(0, 53); $line.Size = New-Object Drawing.Size($w, 3); $line.BackColor = $Colors.Orange; $line.Anchor = 'Top, Left, Right'
+    $t1 = New-Object Windows.Forms.Label
+    $t1.AutoSize = $true; $t1.Location = New-Object Drawing.Point(12, 11); $t1.Text = $Title; $t1.ForeColor = $Colors.OnDark
+    $t1.Font = New-Object Drawing.Font('Segoe UI Semibold', 15)
+    $bar.Controls.Add($t1)
+    if ($Text) {
+        $half = [int]($w / 2)
+        $t2 = New-Object Windows.Forms.Label
+        $t2.Location = New-Object Drawing.Point(($w - $half - 16), 17); $t2.Size = New-Object Drawing.Size($half, 20); $t2.Anchor = 'Top, Right'
+        $t2.TextAlign = 'MiddleRight'; $t2.Text = $Text; $t2.ForeColor = $Colors.OnDarkSoft
+        $bar.Controls.Add($t2)
+    }
+    $body = New-Object Windows.Forms.Panel
+    $body.Location = New-Object Drawing.Point(0, 56); $body.Size = New-Object Drawing.Size($w, ($Form.ClientSize.Height - 56))
+    $body.Anchor = 'Top, Bottom, Left, Right'
+    foreach ($p in $bar, $line, $body) { $Form.Controls.Add($p) }
+    $body
+}
+function Save-Picture($Form, [string]$File) {
+    $bmp = New-Object Drawing.Bitmap($Form.Width, $Form.Height)
+    $Form.DrawToBitmap($bmp, (New-Object Drawing.Rectangle(0, 0, $Form.Width, $Form.Height)))
+    $bmp.Save($File); $bmp.Dispose()
+}
+
 # With $Picture it only saves a picture of the window: the tests use that
 function Show-Gui([string]$Picture) {
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -1460,20 +1519,23 @@ function Show-Gui([string]$Picture) {
     $s = Get-Settings
 
     $form = New-Object Windows.Forms.Form
-    $form.Text = "BlobJager $AppVersion"
+    $form.Text = "BlobJager $AppVersion - $env:COMPUTERNAME"
     $form.Font = New-Object Drawing.Font('Segoe UI', 9)
-    $form.ClientSize = New-Object Drawing.Size(860, 620)
-    $form.MinimumSize = New-Object Drawing.Size(876, 659)
+    $form.ClientSize = New-Object Drawing.Size(860, 646)
+    $form.MinimumSize = New-Object Drawing.Size(876, 685)
     $form.StartPosition = 'CenterScreen'
+    $colors = Get-Colors
+    $body = Add-Header $form $colors 'BlobJager' "$env:COMPUTERNAME  |  version $AppVersion"
 
     # New-Control type x y w h text anchor
     $add = {
-        param($type, $x, $y, $w, $h, $text, $anchor = 'Top, Left', $parent = $form)
+        param($type, $x, $y, $w, $h, $text, $anchor = 'Top, Left', $parent = $body)
         $c = New-Object "Windows.Forms.$type"
         $c.Location = New-Object Drawing.Point($x, $y)
         $c.Size = New-Object Drawing.Size($w, $h)
         if ($text) { $c.Text = $text }
         $c.Anchor = $anchor
+        if ($type -eq 'Button') { Set-ButtonLook $c $colors } elseif ($type -in 'TextBox', 'ListBox') { $c.BorderStyle = 'FixedSingle' }
         $parent.Controls.Add($c)
         $c
     }
@@ -1491,7 +1553,7 @@ function Show-Gui([string]$Picture) {
     $btFiles = & $add 'Button' 716 122 128 28 'Add files...' 'Top, Right'
     $btUser = & $add 'Button' 716 154 128 28 'Add all users' 'Top, Right'
     $null = & $add 'Label' 16 194 690 18 'Options: the defaults are fine. Skip these (one pattern per line, # = comment)'
-    $tbEx = & $add 'TextBox' 16 214 690 166 '' 'Top, Bottom, Left, Right'
+    $tbEx = & $add 'TextBox' 16 214 690 124 '' 'Top, Bottom, Left, Right'
     $btDef = & $add 'Button' 716 214 128 28 'Reset to defaults' 'Top, Right'
     $btPreview = & $add 'Button' 716 246 128 28 'Preview' 'Top, Right'
     foreach ($t in $tbPaths, $tbEx) { $t.Multiline = $true; $t.ScrollBars = 'Both'; $t.WordWrap = $false; $t.AcceptsReturn = $true }
@@ -1499,30 +1561,37 @@ function Show-Gui([string]$Picture) {
     $tbEx.Text = & $crlf ([IO.File]::ReadAllText($ExcludeFile))
 
     $b = 'Bottom, Left'
-    $null = & $add 'Label' 16 395 90 20 'Run daily at' $b
-    $dtTime = & $add 'DateTimePicker' 110 392 70 24 '' $b
+    $null = & $add 'Label' 16 355 90 20 'Run daily at' $b
+    $dtTime = & $add 'DateTimePicker' 110 352 70 24 '' $b
     $dtTime.Format = 'Custom'; $dtTime.CustomFormat = 'HH:mm'; $dtTime.ShowUpDown = $true
     $dtTime.Value = [datetime]::Today.Add([TimeSpan]::Parse($s.Time))
-    $null = & $add 'Label' 200 395 80 20 'Storage tier' $b
-    $cbTier = & $add 'ComboBox' 282 392 90 24 '' $b
+    $null = & $add 'Label' 200 355 80 20 'Storage tier' $b
+    $cbTier = & $add 'ComboBox' 282 352 90 24 '' $b
     $cbTier.DropDownStyle = 'DropDownList'
     $cbTier.Items.AddRange(@('Default', 'Hot', 'Cool', 'Cold'))
     $cbTier.SelectedItem = $s.Tier
     if ($cbTier.SelectedIndex -lt 0) { $cbTier.SelectedIndex = 0 }
-    $null = & $add 'Label' 392 395 200 20 'Container (if not in the URL)' $b
-    $tbCont = & $add 'TextBox' 594 392 112 24 $s.Container $b
-    $btCrypt = & $add 'Button' 716 390 128 28 'Encryption...' 'Bottom, Right'
+    $null = & $add 'Label' 392 355 200 20 'Container (if not in the URL)' $b
+    $tbCont = & $add 'TextBox' 594 352 112 24 $s.Container $b
+    $btCrypt = & $add 'Button' 716 350 128 28 'Encryption...' 'Bottom, Right'
 
-    $l3 = & $add 'Label' 16 432 690 18 '3. Start' $b
+    $lbTier = & $add 'Label' 16 382 690 36 '' 'Bottom, Left, Right'
+    $lbTier.ForeColor = $colors.TextSoft
+    $showTier = { $lbTier.Text = $TierInfo[[string]$cbTier.SelectedItem] + ' Only new uploads change.' }
+    $cbTier.Add_SelectedIndexChanged({ & $showTier })
+    & $showTier
+
+    $l3 = & $add 'Label' 16 424 690 18 '3. Start' $b
     foreach ($l in $l1, $l2, $l3) { $l.Font = $bold }
-    $btStart = & $add 'Button' 16 454 200 40 'Start backing up' $b
+    $btStart = & $add 'Button' 16 446 200 40 'Start backing up' $b
     $btStart.Font = $bold
-    $btNow = & $add 'Button' 226 454 120 40 'Back up now' $b
-    $btFull = & $add 'Button' 356 454 130 40 'Full backup now' $b
-    $btUnsched = & $add 'Button' 496 454 130 40 'Stop daily backups' $b
-    $btRestore = & $add 'Button' 716 454 128 40 'Restore...' 'Bottom, Right'
-    $lbStatus = & $add 'Label' 16 512 690 96 '' 'Bottom, Left, Right'
-    $btUpdate = & $add 'Button' 716 512 128 28 'Check for updates' 'Bottom, Right'
+    Set-ButtonLook $btStart $colors -Primary
+    $btNow = & $add 'Button' 226 446 120 40 'Back up now' $b
+    $btFull = & $add 'Button' 356 446 130 40 'Full backup now' $b
+    $btUnsched = & $add 'Button' 496 446 130 40 'Stop daily backups' $b
+    $btRestore = & $add 'Button' 716 446 128 40 'Restore...' 'Bottom, Right'
+    $lbStatus = & $add 'Label' 16 500 690 82 '' 'Bottom, Left, Right'
+    $btUpdate = & $add 'Button' 716 500 128 28 'Check for updates' 'Bottom, Right'
 
     $refresh = {
         $x = @()
@@ -1605,32 +1674,35 @@ function Show-Gui([string]$Picture) {
     # The console is only hidden once the window is really there
     $form.Add_Shown({ $tbPaths.SelectionLength = 0; & $refresh;
             if ($Picture) {
-                $bmp = New-Object Drawing.Bitmap($form.Width, $form.Height)
-                $form.DrawToBitmap($bmp, (New-Object Drawing.Rectangle(0, 0, $form.Width, $form.Height)))
-                $bmp.Save($Picture); $bmp.Dispose(); $form.Close()
+                Save-Picture $form $Picture
+                Show-RestoreWindow $form $add $say $guard ($Picture -replace '\.png$', '-restore.png')
+                $form.Close()
             } else { [BlobJagerNative]::ShowConsole($false) }
         })
     $null = $form.ShowDialog()
 }
 
-function Show-RestoreWindow($Owner, $add, $say, $guard) {
+function Show-RestoreWindow($Owner, $add, $say, $guard, [string]$Picture) {
     $w = New-Object Windows.Forms.Form
     $w.Text = 'Restore from Azure'
     $w.Font = $Owner.Font
-    $w.ClientSize = New-Object Drawing.Size(560, 440)
+    $w.ClientSize = New-Object Drawing.Size(560, 496)
     $w.FormBorderStyle = 'FixedDialog'; $w.MaximizeBox = $false; $w.StartPosition = 'CenterParent'
+    $colors = Get-Colors
+    $area = Add-Header $w $colors 'Restore from Azure' ''
     $a = 'Top, Left'
-    $null = & $add 'Label' 16 18 110 20 'Computer' $a $w
-    $tbPc = & $add 'TextBox' 130 15 220 24 $env:COMPUTERNAME $a $w
-    $btLoad = & $add 'Button' 360 13 184 28 'List backups' $a $w
-    $lb = & $add 'ListBox' 16 52 528 230 '' $a $w
-    $null = & $add 'Label' 16 297 110 20 'Only files like' $a $w
-    $tbF = & $add 'TextBox' 130 294 414 24 '*' $a $w
-    $null = & $add 'Label' 130 321 414 20 '* = everything.  Example: *\Documents\*.docx' $a $w
-    $null = & $add 'Label' 16 351 110 20 'Restore into' $a $w
-    $tbT = & $add 'TextBox' 130 348 320 24 'C:\Restore' $a $w
-    $btB = & $add 'Button' 456 346 88 28 'Browse...' $a $w
-    $btGo = & $add 'Button' 414 392 130 32 'Restore' $a $w
+    $null = & $add 'Label' 16 18 110 20 'Computer' $a $area
+    $tbPc = & $add 'TextBox' 130 15 220 24 $env:COMPUTERNAME $a $area
+    $btLoad = & $add 'Button' 360 13 184 28 'List backups' $a $area
+    $lb = & $add 'ListBox' 16 52 528 230 '' $a $area
+    $null = & $add 'Label' 16 297 110 20 'Only files like' $a $area
+    $tbF = & $add 'TextBox' 130 294 414 24 '*' $a $area
+    $null = & $add 'Label' 130 321 414 20 '* = everything.  Example: *\Documents\*.docx' $a $area
+    $null = & $add 'Label' 16 351 110 20 'Restore into' $a $area
+    $tbT = & $add 'TextBox' 130 348 320 24 'C:\Restore' $a $area
+    $btB = & $add 'Button' 456 346 88 28 'Browse...' $a $area
+    $btGo = & $add 'Button' 414 392 130 32 'Restore' $a $area
+    Set-ButtonLook $btGo $colors -Primary
     $btLoad.Add_Click({ & $guard {
                 $lb.Items.Clear()
                 Connect-Destination (Get-Settings)
@@ -1653,6 +1725,7 @@ function Show-RestoreWindow($Owner, $add, $say, $guard) {
                 Start-Console "-Action Restore -Computer ""$($tbPc.Text.Trim())"" -RunId ""$($lb.SelectedItem)"" -Filter ""$f"" -RestoreTo ""$t"""
                 $w.Close()
             } })
+    if ($Picture) { $w.Add_Shown({ Save-Picture $w $Picture; $w.Close() }) }
     $null = $w.ShowDialog($Owner)
 }
 
