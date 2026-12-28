@@ -24,6 +24,19 @@ jobs:
           persist-credentials: false
       - run: ./verify.sh
 
+  scan:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./scan.sh
+        env:
+          GH_TOKEN: ${{ github.token }} # lets zizmor look up known problems in actions
+
   # The Azure Storage emulator, for real backups and restores. Its 32,000 files take minutes to install on Windows, so
   # it is made into one file here.
   emulator:
@@ -35,10 +48,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: |
-          npm install --ignore-scripts --no-audit --no-fund azurite@3.38.0 esbuild@0.28.2
+      - working-directory: tests/emulator
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
           npx --no-install esbuild node_modules/azurite/dist/src/blob/main.js --bundle --platform=node \
-            --external:pg-hstore --log-level=error --outfile=out/azurite-blob.js
+            --external:pg-hstore --log-level=error --outfile="$GITHUB_WORKSPACE/out/azurite-blob.js"
       - name: Test the Azure setup with the real Azure CLI
         env:
           BLOBJAGER_TEST_AZURITE: '1'
