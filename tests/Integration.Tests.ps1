@@ -122,6 +122,8 @@ Describe 'Backup and restore on Windows' -Skip:($noAzurite -or $notWindows) {
         $StatusFile = "$data\status.json"; $JournalFile = "$data\inprogress.tsv"
         Show-Gui $picture
         (Get-Item $picture).Length | Should -BeGreaterThan 5000
-        (Get-Item ($picture -replace '\.png$', '-restore.png')).Length | Should -BeGreaterThan 3000
+        foreach ($n in 'restore', 'types', 'skipped') { (Get-Item ($picture -replace '\.png$', "-$n.png")).Length | Should -BeGreaterThan 3000 }
+        # The example in the window for file types ends up in the saved list
+        @(Get-Lines $ExcludeFile | ForEach-Object { $_ } | Where-Object { $_ -like '*\**\*.iso' -or $_ -like '*\**\*.mp4' }).Count | Should -Be 2
     }
 }

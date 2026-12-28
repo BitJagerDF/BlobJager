@@ -95,6 +95,24 @@ The list is in the window and you can edit it. By default it skips AppData, regi
 with a dot directly in a user folder (`.vscode`, `.ssh`, `.gitconfig`), temporary files, caches, Windows folders, and
 developer folders such as `node_modules`.
 
+To skip more, use the buttons next to the list and then **Save changes**:
+
+- **Skip folder...** skips one folder and everything in it.
+- **Skip file types...** skips types such as `iso` or `mp4`, everywhere or only in one of the paths you back up.
+
+You can also type a line yourself:
+
+| Line | Skips |
+|---|---|
+| `*.iso` | Everything that ends in `.iso` |
+| `C:\Data\**\*.iso` | The same, but only in `C:\Data` and the folders below it |
+| `C:\Data\Old` | That folder, or that file |
+| `C:\Data\*\cache` | `cache` in every folder directly in `C:\Data` |
+| `cache` | Every file or folder with that name |
+
+A pattern also skips folders whose name matches. **Preview** shows what is left before you back up. What you skip is left out
+from the next backup on; earlier backups still have it until they are cleaned up.
+
 To keep something from a skipped folder, add it as its own path, for example:
 
     C:\Users\you\AppData\Roaming\Microsoft\Signatures
