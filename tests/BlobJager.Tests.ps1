@@ -13,7 +13,33 @@ Describe 'Exclusions' {
         @{ Path = 'C:\Users\me\.ssh'; Expected = $true }
         @{ Path = 'C:\Users\me\Documents\.git'; Expected = $false }
         @{ Path = 'C:\Data\a\b\cache'; Expected = $true }
+        @{ Path = 'C:\Data\cache'; Expected = $true }
+        @{ Path = 'C:\Data\mycache'; Expected = $false }
+        @{ Path = 'C:\Database\cache'; Expected = $false }
     ) { $rules.Path.IsMatch($Path) | Should -Be $Expected }
+
+    It 'turns "<Text>" in "<Folder>" into patterns' -TestCases @(
+        @{ Text = 'iso, .MP4;*.bak  tar.gz'; Folder = ''; Expected = '*.iso|*.MP4|*.bak|*.tar.gz' }
+        @{ Text = 'iso'; Folder = 'C:\Data'; Expected = 'C:\Data\**\*.iso' }
+        @{ Text = 'iso'; Folder = 'D:'; Expected = 'D:\**\*.iso' }
+    ) { (Get-TypePatterns $Text $Folder) -join '|' | Should -Be $Expected }
+    It 'refuses the file type "<Text>"' -TestCases @(
+        @{ Text = '' }, @{ Text = ' , ' }, @{ Text = '*' }, @{ Text = '*.*' }, @{ Text = 'iso, C:\Data' }
+    ) { { Get-TypePatterns $Text '' } | Should -Throw }
+
+    It 'skips a folder only inside a chosen path' {
+        $env:BJ_TEST = 'C:\Data'
+        try { $paths = Get-CleanPaths "# note`r`n%BJ_TEST%\`r`n""D:\""`r`n" } finally { Remove-Item Env:BJ_TEST }
+        $paths -join '|' | Should -Be 'C:\Data|D:'
+        { Assert-CanSkip 'c:\data\old' $paths } | Should -Not -Throw
+        { Assert-CanSkip 'D:\old' $paths } | Should -Not -Throw
+        { Assert-CanSkip 'C:\Data' $paths } | Should -Throw '*step 2*'
+        { Assert-CanSkip 'C:\Database' $paths } | Should -Throw '*nothing to skip*'
+    }
+    It 'adds every line once' {
+        Add-Lines "a`r`n*.ISO`r`n`r`n" @('*.iso', 'b', 'b') | Should -Be "a`r`n*.ISO`r`nb`r`n"
+        Add-Lines '' @('b') | Should -Be "b`r`n"
+    }
 }
 
 Describe 'SAS URL' {

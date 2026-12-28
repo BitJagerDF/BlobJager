@@ -59,7 +59,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'Continue'
 
 # The release workflow refuses a tag that differs from this version
-$AppVersion = '1.1.0'
+$AppVersion = '1.2.0'
 if ($Action -eq 'Version') { $AppVersion; exit 0 }
 
 # ---------------------------------------------------------------- constants
@@ -89,7 +89,9 @@ C:\Users
 $DefaultExclusions = @'
 # One pattern per line. Lines starting with # are ignored.
 #   name.ext          a file or folder with this name, anywhere
+#   *.iso             everything that ends in .iso, anywhere
 #   C:\path\*\name    a full path;  * = within one folder level, ** = any depth
+#   C:\path\**\*.iso  everything that ends in .iso in C:\path and the folders below it
 # Exclusions apply to what is INSIDE the paths you list. So AppData is skipped below,
 # but you can still add C:\Users\you\AppData\Roaming\Microsoft\Signatures as a path.
 
@@ -706,7 +708,8 @@ function ConvertTo-ExclusionRules($Patterns) {
     $names = @(); $paths = @()
     foreach ($p in $Patterns) {
         $p = $p.TrimEnd('\')
-        $rx = [regex]::Escape($p).Replace('\*\*', '.*').Replace('\*', '[^\\]*').Replace('\?', '[^\\]')
+        # \**\ also matches no folder in between: C:\Data\**\*.iso includes C:\Data\a.iso
+        $rx = [regex]::Escape($p).Replace('\\\*\*\\', '\\(?:.*\\)?').Replace('\*\*', '.*').Replace('\*', '[^\\]*').Replace('\?', '[^\\]')
         if ($p.Contains('\')) { $paths += $rx } else { $names += $rx }
     }
     $o = [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant, Compiled'
@@ -714,6 +717,43 @@ function ConvertTo-ExclusionRules($Patterns) {
     if ($names) { $r.Name = New-Object regex(('^(?:' + ($names -join '|') + ')$'), $o) }
     if ($paths) { $r.Path = New-Object regex(('^(?:' + ($paths -join '|') + ')$'), $o) }
     $r
+}
+
+# 'iso, .mp4 *.bak' -> *.iso *.mp4 *.bak, or only below one folder: C:\Data\**\*.iso
+function Get-TypePatterns([string]$Text, [string]$Folder) {
+    $out = @()
+    foreach ($t in ($Text -split '[\s,;]+')) {
+        if (-not $t) { continue }
+        $e = $t -replace '^\*?\.?', ''
+        if (-not $e -or $e -match '[\\/:*?"<>|]') { throw "This is not a file type: $t`nType the end of the file name, for example: iso, mp4" }
+        $out += $(if ($Folder) { $Folder.TrimEnd('\') + '\**\' }) + "*.$e"
+    }
+    if (-not $out) { throw 'Type at least one file type, for example: iso, mp4' }
+    , $out
+}
+# The paths as the backup will use them
+function Get-CleanPaths([string]$Text) {
+    $out = @()
+    foreach ($l in ($Text -split "`r?`n")) {
+        $t = [Environment]::ExpandEnvironmentVariables($l.Trim().Trim('"')).Replace('/', '\').TrimEnd('\')
+        if ($t -and -not $t.StartsWith('#')) { $out += $t }
+    }
+    , $out
+}
+# Skipping only works inside a chosen path; says so instead of adding a line that does nothing
+function Assert-CanSkip([string]$Folder, $Paths) {
+    $f = $Folder.TrimEnd('\')
+    if ($Paths -contains $f) { throw "$Folder is in the list of step 2. Remove it there if you don't want to back it up." }
+    foreach ($p in $Paths) { if ($f.StartsWith("$p\", [StringComparison]::OrdinalIgnoreCase)) { return } }
+    throw "$Folder is not inside a folder you back up (step 2), so there is nothing to skip."
+}
+function Add-Lines([string]$Text, $Lines) {
+    $have = @($Text -split "`r?`n" | ForEach-Object { $_.Trim() })
+    $new = @($Lines | Where-Object { $have -notcontains $_ } | Select-Object -Unique)
+    $t = $Text.TrimEnd()
+    if ($t) { $t += "`r`n" }
+    if ($new) { $t += ($new -join "`r`n") + "`r`n" }
+    $t
 }
 
 # Damaged files can have a date .NET cannot represent; 0 means unknown
@@ -1554,8 +1594,10 @@ function Show-Gui([string]$Picture) {
     $btUser = & $add 'Button' 716 154 128 28 'Add all users' 'Top, Right'
     $null = & $add 'Label' 16 194 690 18 'Options: the defaults are fine. Skip these (one pattern per line, # = comment)'
     $tbEx = & $add 'TextBox' 16 214 690 124 '' 'Top, Bottom, Left, Right'
-    $btDef = & $add 'Button' 716 214 128 28 'Reset to defaults' 'Top, Right'
-    $btPreview = & $add 'Button' 716 246 128 28 'Preview' 'Top, Right'
+    $btSkipDir = & $add 'Button' 716 214 128 28 'Skip folder...' 'Top, Right'
+    $btSkipType = & $add 'Button' 716 246 128 28 'Skip file types...' 'Top, Right'
+    $btDef = & $add 'Button' 716 278 128 28 'Reset to defaults' 'Top, Right'
+    $btPreview = & $add 'Button' 716 310 128 28 'Preview' 'Top, Right'
     foreach ($t in $tbPaths, $tbEx) { $t.Multiline = $true; $t.ScrollBars = 'Both'; $t.WordWrap = $false; $t.AcceptsReturn = $true }
     $tbPaths.Text = & $crlf ([IO.File]::ReadAllText($PathsFile))
     $tbEx.Text = & $crlf ([IO.File]::ReadAllText($ExcludeFile))
@@ -1638,6 +1680,16 @@ function Show-Gui([string]$Picture) {
             if ($d.ShowDialog($form) -eq 'OK') { & $append $d.FileNames }
         })
     $btUser.Add_Click({ & $append @((Split-Path -Parent $env:PUBLIC)) })
+    # Adds to the end of the list and shows it there
+    $skip = { param($lines) $tbEx.Text = Add-Lines $tbEx.Text $lines; $tbEx.SelectionStart = $tbEx.TextLength; $tbEx.ScrollToCaret() }
+    $btSkipDir.Add_Click({ & $guard {
+                $paths = Get-CleanPaths $tbPaths.Text
+                $d = New-Object Windows.Forms.FolderBrowserDialog
+                $d.Description = 'Choose a folder that should not be backed up'
+                if ($paths) { $d.SelectedPath = $paths[0] }
+                if ($d.ShowDialog($form) -eq 'OK') { Assert-CanSkip $d.SelectedPath $paths; & $skip @($d.SelectedPath) }
+            } })
+    $btSkipType.Add_Click({ & $guard { Show-SkipTypesWindow $form $add $skip $guard (Get-CleanPaths $tbPaths.Text) } })
     $btDef.Add_Click({ $tbEx.Text = & $crlf $DefaultExclusions })
     $btPreview.Add_Click({ & $guard { & $save; Start-Console '-Action Preview' } })
     $btTest.Add_Click({ & $guard { Test-Destination (& $current); & $say 'Connection works: writing, reading and listing all succeeded.' } })
@@ -1675,11 +1727,54 @@ function Show-Gui([string]$Picture) {
     $form.Add_Shown({ $tbPaths.SelectionLength = 0; & $refresh;
             if ($Picture) {
                 Save-Picture $form $Picture
+                Show-SkipTypesWindow $form $add $skip $guard (Get-CleanPaths $tbPaths.Text) ($Picture -replace '\.png$', '-types.png')
+                Save-Picture $form ($Picture -replace '\.png$', '-skipped.png')
+                & $save
                 Show-RestoreWindow $form $add $say $guard ($Picture -replace '\.png$', '-restore.png')
                 $form.Close()
             } else { [BlobJagerNative]::ShowConsole($false) }
         })
     $null = $form.ShowDialog()
+}
+
+# With $Picture it fills in an example, saves a picture and clicks the button
+function Show-SkipTypesWindow($Owner, $add, $skip, $guard, $Paths, [string]$Picture) {
+    $w = New-Object Windows.Forms.Form
+    $w.Text = 'Skip file types'
+    $w.Font = $Owner.Font
+    $w.ClientSize = New-Object Drawing.Size(560, 262)
+    $w.FormBorderStyle = 'FixedDialog'; $w.MaximizeBox = $false; $w.MinimizeBox = $false; $w.StartPosition = 'CenterParent'
+    $colors = Get-Colors
+    $area = Add-Header $w $colors 'Skip file types' ''
+    $a = 'Top, Left'
+    $null = & $add 'Label' 16 18 110 20 'File types' $a $area
+    $tbT = & $add 'TextBox' 130 15 414 24 '' $a $area
+    $null = & $add 'Label' 130 42 414 20 'Example: iso, mp4, bak' $a $area
+    $null = & $add 'Label' 16 75 110 20 'Skip them in' $a $area
+    $cbIn = & $add 'ComboBox' 130 72 414 24 '' $a $area
+    $cbIn.DropDownStyle = 'DropDownList'
+    $null = $cbIn.Items.Add('Everything I back up')
+    foreach ($p in $Paths) { if (-not [IO.File]::Exists((Get-Win32Path $p))) { $null = $cbIn.Items.Add($p) } }
+    $cbIn.SelectedIndex = 0
+    $note = & $add 'Label' 130 104 414 36 'A folder whose name ends like this is skipped too. Files you added one by one in step 2 are always backed up.' $a $area
+    $note.ForeColor = $colors.TextSoft
+    $btOk = & $add 'Button' 414 156 130 32 'Skip these' $a $area
+    Set-ButtonLook $btOk $colors -Primary
+    $w.AcceptButton = $btOk
+    $btOk.Add_Click({ & $guard {
+                $in = ''
+                if ($cbIn.SelectedIndex -gt 0) { $in = [string]$cbIn.SelectedItem }
+                & $skip (Get-TypePatterns $tbT.Text $in)
+                $w.Close()
+            } })
+    if ($Picture) {
+        $w.Add_Shown({
+                $tbT.Text = 'iso, .mp4'; $cbIn.SelectedIndex = $cbIn.Items.Count - 1
+                Save-Picture $w $Picture
+                $btOk.PerformClick()
+            })
+    }
+    $null = $w.ShowDialog($Owner)
 }
 
 function Show-RestoreWindow($Owner, $add, $say, $guard, [string]$Picture) {
