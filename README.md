@@ -1,11 +1,17 @@
 # BlobJager
 
-PowerShell backup for Windows Servers and Workstations to Azure Blob Storage.
+Backs up the files of one Windows PC to Azure Blob Storage.
+
+> **Files only.** BlobJager is not a system image. It does not back up Windows itself, programs, databases, Active Directory,
+> permissions, file attributes or empty folders. It runs on Windows Server too, with the same limits: after a restore you set
+> the permissions of a file share again yourself.
+>
+> **For one PC.** Every computer is set up by itself, and there is no overview of all your computers.
 
 *Jager* is Dutch for hunter: BlobJager tracks down your files and brings them home to a blob container.
 
 The first run of each month is a full backup; other runs upload only new and changed files. It has a small window, a
-daily scheduled task and a restore function. There is nothing to install: it uses the Windows PowerShell 5.1 that is part
+daily scheduled task and a restore function. It tests every month if your files can really be restored. There is nothing to install: it uses the Windows PowerShell 5.1 that is part
 of Windows, and also runs on PowerShell 7.
 
 ## Start in 3 steps
@@ -22,9 +28,11 @@ Copy the URL.
 unzip it and double-click `Start-BlobJager.cmd`.
 
 **3. Paste the URL and click Start backing up.** That's all. It checks the connection, makes the first backup and repeats
-it every day. By default it backs up `C:\Users`: everybody's files. On a server, add your data folders first.
+it every day. By default it backs up `C:\Users`: everybody's files.
 
-More computers? Repeat the steps for each one, with its own name. Every computer gets its own container and its own URL, so
+Do this too, it takes two minutes: click **Alarm...** so that you get [a message when backups stop](#alarm-when-backups-stop).
+
+A second computer? Repeat the steps there, with its own name. Every computer gets its own container and its own URL, so
 one computer can never see or change the backups of another.
 
 Want to encrypt your backups with your own password? Read [Encryption](#encryption-optional) and turn it on before step 3.
@@ -33,9 +41,6 @@ Want to encrypt your backups with your own password? Read [Encryption](#encrypti
 
 The task runs daily as SYSTEM, also when nobody is signed in. If the computer was off at that time, it runs once it is
 back on.
-
-BlobJager copies files. It is not a system image, and it does not back up databases, Active Directory, permissions, file
-attributes or empty folders.
 
 ## Encryption (optional)
 
@@ -131,7 +136,36 @@ On a new computer: run the line of step 1 again with the name of the **old** com
 Restore and type the old computer name. For
 an encrypted backup it asks for the password.
 
-Test a restore now and then. A backup you have never restored is a guess.
+### The monthly restore test
+
+After the first backup, and then every 30 days, BlobJager downloads 10 random files, checks them and compares them with the
+originals on your PC, unless you changed those since. The window shows the last result. Files over 100 MB are not picked.
+To test now, run `-Action TestRestore` as administrator.
+
+If a file is wrong, you get a note on the desktop and the alarm goes off, until the file is right again. Look in the log first:
+
+- **It cannot be downloaded, or its size or checksum is wrong:** the backup in Azure is damaged or was changed. Click **Full
+  backup now** to upload everything again.
+- **It is not the same, although its date and size are:** the same can be true. Or a program changes this file without
+  changing its date, as some encrypted containers do, and then BlobJager cannot see that it has to be uploaded again.
+
+The test is a sample, on your own PC. It does not show that you still know your URL and your encryption password. So restore a
+few files on another computer once a year.
+
+## Alarm when backups stop
+
+A broken PC cannot tell you that its backups stopped. So BlobJager reports every good backup to a monitoring service, and that
+service warns you when it hears nothing.
+
+1. Make a free account at [healthchecks.io](https://healthchecks.io) and add a check. Set **Period** to 1 day and **Grace
+   Time** to 3 days, so that a weekend with the PC off is no alarm.
+2. Copy the ping URL, click **Alarm...** in BlobJager, paste it and click **Test and save**.
+
+You get an email when there was no good backup for 4 days. A wrong restore test or a URL that Azure refuses is reported
+right away. The service sees the time and your internet address, nothing about your files.
+
+Any service that waits for a visit to a web address works. When something is wrong BlobJager visits the same address with
+`/fail` behind it; a service that doesn't know that still notices the silence.
 
 ## The URL: expired, leaked or stolen
 
@@ -193,7 +227,7 @@ so add 31 days to what you want to keep: use 121 to be able to go back 90 days.
 
 ## If something goes wrong
 
-- If the token is refused or no backup has worked for 3 days, a note called `BACKUP PROBLEM - read me.txt` appears on the
+- If the token is refused, a restore test fails or no backup has worked for 3 days, a note called `BACKUP PROBLEM - read me.txt` appears on the
   desktop. It also appears after a backup when the token expires within 14 days. See
   [The URL](#the-url-expired-leaked-or-stolen).
 - Logs: `C:\ProgramData\BlobJager\logs`
@@ -209,6 +243,7 @@ so add 31 days to what you want to keep: use 121 to be able to go back 90 days.
     .\BlobJager.ps1 -Action Preview
     .\BlobJager.ps1 -Action ListRuns
     .\BlobJager.ps1 -Action Restore -RestoreTo D:\Restore -Filter '*\Documents\*'
+    .\BlobJager.ps1 -Action TestRestore
     .\BlobJager.ps1 -Action Schedule
     .\BlobJager.ps1 -Action Unschedule
     .\BlobJager.ps1 -Action EnableEncryption

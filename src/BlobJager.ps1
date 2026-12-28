@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Backs up files and folders to Azure Blob Storage with a SAS token.
+  Backs up the files of one Windows PC to Azure Blob Storage with a SAS token. Files only, not Windows itself.
   Monthly full backup, daily backup of changes only, small GUI, restore included.
 
 .DESCRIPTION
@@ -10,6 +10,7 @@
   -Action Preview       shows what would be uploaded, uploads nothing
   -Action ListRuns      lists the backups in Azure
   -Action Restore       -RestoreTo D:\Restore [-RunId id] [-Filter '*\Documents\*'] [-Computer NAME]
+  -Action TestRestore   downloads a few files from the newest backup and compares them with the originals
   -Action Schedule      (re)creates the daily scheduled task
   -Action Unschedule    removes the scheduled task
   -Action EnableEncryption   asks for a password and encrypts everything from the next backup on
@@ -23,7 +24,7 @@
     exclusions.txt   what to skip, one pattern per line
     settings.json    container, tier, time, encrypted SAS URL
 
-  Exit codes: 0 = ok, 1 = finished but some files were skipped, 2 = failed
+  Exit codes: 0 = ok, 1 = finished but some files were skipped or the restore test failed, 2 = failed
 
   Runs on Windows PowerShell 5.1 (built into Windows) and PowerShell 7.
 
@@ -33,7 +34,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Gui', 'Backup', 'Resume', 'Preview', 'ListRuns', 'Restore', 'Schedule', 'Unschedule', 'CheckUpdate', 'Update', 'Version', 'EnableEncryption', 'DisableEncryption')]
+    [ValidateSet('Gui', 'Backup', 'Resume', 'Preview', 'ListRuns', 'Restore', 'TestRestore', 'Schedule', 'Unschedule', 'CheckUpdate', 'Update', 'Version', 'EnableEncryption', 'DisableEncryption')]
     [string]$Action = 'Gui',
     [ValidateSet('Auto', 'Full', 'Diff')]
     [string]$Mode = 'Auto',
@@ -59,7 +60,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'Continue'
 
 # The release workflow refuses a tag that differs from this version
-$AppVersion = '1.2.0'
+$AppVersion = '1.3.0'
 if ($Action -eq 'Version') { $AppVersion; exit 0 }
 
 # ---------------------------------------------------------------- constants
@@ -80,6 +81,9 @@ $AlertFile = Join-Path $env:PUBLIC 'Desktop\BACKUP PROBLEM - read me.txt'
 $BlockSize = 8MB
 $Parallel = 8
 $MaxAttempts = 8
+$TestEvery = 30           # days between restore tests
+$TestCount = 10           # files in a restore test
+$TestMaxSize = 100MB      # larger files are not picked: a test must stay quick and cheap
 $Utf8 = New-Object Text.UTF8Encoding($false)
 
 $DefaultPaths = @'
@@ -324,10 +328,10 @@ function Unprotect-Text([string]$Text) {
 }
 
 function Get-Settings {
-    $s = @{ Container = ''; SasUrl = ''; Tier = 'Default'; Time = '20:00'; Key = $null; KeyLost = $false }
+    $s = @{ Container = ''; SasUrl = ''; Tier = 'Default'; Time = '20:00'; Heartbeat = ''; Key = $null; KeyLost = $false }
     if ([IO.File]::Exists($SettingsFile)) {
         $j = [IO.File]::ReadAllText($SettingsFile) | ConvertFrom-Json
-        foreach ($k in 'Container', 'Tier', 'Time') { if ($j.PSObject.Properties[$k]) { $s[$k] = [string]$j.$k } }
+        foreach ($k in 'Container', 'Tier', 'Time', 'Heartbeat') { if ($j.PSObject.Properties[$k]) { $s[$k] = [string]$j.$k } }
         if ($j.PSObject.Properties['Sas'] -and $j.Sas) {
             try { $s.SasUrl = Unprotect-Text $j.Sas }
             catch { Write-Log 'The saved SAS URL cannot be decrypted (was it copied from another PC?). Enter it again.' 'WARN' }
@@ -350,7 +354,9 @@ function Get-SavedKeyText {
 # Leaves the encryption key as it is, unless $KeyText is given ('' = no encryption)
 function Save-Settings($S, $KeyText = $null) {
     if ($null -eq $KeyText) { $KeyText = Get-SavedKeyText }
-    $o = [ordered]@{ Container = $S.Container; Tier = $S.Tier; Time = $S.Time; Sas = ''; Key = $KeyText }
+    # Without a value the saved alarm stays
+    $beat = $(if ($S.ContainsKey('Heartbeat')) { $S.Heartbeat } else { (Get-Settings).Heartbeat })
+    $o = [ordered]@{ Container = $S.Container; Tier = $S.Tier; Time = $S.Time; Heartbeat = $beat; Sas = ''; Key = $KeyText }
     if ($S.SasUrl) { $o.Sas = Protect-Text $S.SasUrl }
     Write-FileSafely $SettingsFile ($o | ConvertTo-Json)
 }
@@ -949,17 +955,123 @@ function Read-State([string]$DestId) {
     $null
 }
 
+# LastProven: when a restore test last succeeded. TestBad: files that failed the last test, one per line
+function New-Status { @{ LastSuccess = ''; LastRun = ''; Result = ''; Message = ''; LastProven = ''; TestMessage = ''; TestBad = '' } }
 function Set-Status($Values) {
-    $s = @{ LastSuccess = ''; LastRun = ''; Result = ''; Message = '' }
-    if ([IO.File]::Exists($StatusFile)) {
-        try { $j = [IO.File]::ReadAllText($StatusFile) | ConvertFrom-Json; foreach ($k in @($s.Keys)) { $s[$k] = [string]$j.$k } } catch { Write-Verbose 'Status reset' }
-    }
+    $s = Get-Status
+    if (-not $s) { $s = New-Status }
     foreach ($k in $Values.Keys) { $s[$k] = $Values[$k] }
     Write-FileSafely $StatusFile ($s | ConvertTo-Json)
 }
 function Get-Status {
     if (-not [IO.File]::Exists($StatusFile)) { return $null }
-    try { [IO.File]::ReadAllText($StatusFile) | ConvertFrom-Json } catch { $null }
+    try {
+        $j = [IO.File]::ReadAllText($StatusFile) | ConvertFrom-Json
+        $s = New-Status
+        # A file from an older version doesn't have every value
+        foreach ($k in @($s.Keys)) { if ($j.PSObject.Properties[$k]) { $s[$k] = [string]$j.$k } }
+        $s
+    } catch { $null }
+}
+
+# ---------------------------------------------------------------- alarm
+# Tells a monitoring service that all is well, or (/fail) that it isn't. When the service hears nothing for too long it
+# warns the user, so the alarm also works when this computer is dead. Nothing about the backup is sent.
+function Invoke-Heartbeat([string]$Url, [bool]$Good) {
+    $u = New-Object UriBuilder $Url
+    if (-not $Good) { $u.Path = $u.Path.TrimEnd('/') + '/fail' }
+    for ($try = 1; ; $try++) {
+        try { $null = Invoke-WebRequest -Uri $u.Uri.AbsoluteUri -UserAgent $AppName -TimeoutSec 15 -UseBasicParsing; return }
+        catch { if ($try -ge 3) { throw }; Start-Sleep -Seconds 3 }
+    }
+}
+# A problem with the alarm must never fail the backup: the service then warns by itself
+function Send-Heartbeat([string]$Url, [bool]$Good) {
+    if (-not $Url) { return }
+    try { Invoke-Heartbeat $Url $Good } catch { Write-Log "Could not reach the alarm service: $((Get-RootException $_).Message)" 'WARN' }
+}
+function Assert-HeartbeatUrl([string]$Url) {
+    $u = $null
+    if (-not [Uri]::TryCreate($Url, [UriKind]::Absolute, [ref]$u) -or $u.Scheme -notin 'https', 'http') { throw 'This is not a web address. Copy the ping URL of your check, for example https://hc-ping.com/...' }
+}
+
+# ---------------------------------------------------------------- restore test
+function Get-StreamHash($Stream) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { [BitConverter]::ToString($sha.ComputeHash($Stream)) } finally { $sha.Dispose() }
+}
+
+# Downloads some files of a backup and compares them with the originals, as far as those did not change since. Azure's own
+# checksum is not enough: it is calculated again when somebody overwrites a file there.
+function Test-Backup([string]$Id, $First) {
+    $res = @{ Good = 0; Same = 0; Bad = New-Object Collections.Generic.List[string] }
+    $m = Read-RemoteManifest $env:COMPUTERNAME $Id
+    $pick = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    foreach ($p in $First) { if ($m.Files.ContainsKey($p)) { $null = $pick.Add($p) } }
+    $can = @($m.Files.Keys | Where-Object { $m.Files[$_][1] -le $TestMaxSize })
+    if ($can.Count) { foreach ($p in @(Get-Random -InputObject $can -Count $TestCount)) { $null = $pick.Add($p) } }
+    $dir = "$DataDir\restore-test"
+    try {
+        foreach ($p in $pick) {
+            $e = $m.Files[$p]; $why = ''
+            $url = Get-BlobUrl $e[0] ''
+            $r = Invoke-Azure 'GET' $url $null $null 'ResponseHeadersRead'
+            if (-not $r.Ok) { $why = "it cannot be downloaded ($($r.Error))" }
+            else {
+                $keys = $null
+                if ($m.Key -and (Test-EncryptedName $e[0])) { $keys = Get-BlobKeys $m.Key $e[0] }
+                $size = $r.Response.Content.Headers.ContentLength
+                try {
+                    # Checked first: a file that is too short looks like a lost connection later
+                    if (-not $keys -and $size -ne $e[1]) { $r.Response.Dispose(); throw "size in Azure is $size, expected $($e[1])" }
+                    Save-Download $r.Response "$dir\file" $e $url $keys
+                } catch {
+                    $why = (Get-RootException $_).Message
+                    if ($script:Fatal -or $why -like 'stopped at *' -or $why -eq 'the disk is full') { throw }   # says nothing about the backup
+                }
+            }
+            if (-not $why) {
+                $src = $null; $copy = $null
+                try { $src = Open-Source $p } catch { Write-Verbose 'No longer on this computer, or in use' }
+                try {
+                    if ($src -and $src.Size -eq $e[1] -and $src.Ticks -eq $e[2]) {
+                        $copy = [IO.File]::OpenRead((Get-Win32Path "$dir\file"))
+                        if ((Get-StreamHash $src.Stream) -eq (Get-StreamHash $copy)) { $res.Same++ }
+                        else { $why = 'the backup is not the same as the file on this computer, although its date and size are' }
+                    }
+                } finally { if ($src) { $src.Stream.Dispose() }; if ($copy) { $copy.Dispose() } }
+            }
+            if ($why) { $res.Bad.Add($p); Write-Log "Restore test, $p : $why" 'ERROR' } else { $res.Good++ }
+        }
+    } finally { if ([IO.Directory]::Exists((Get-Win32Path $dir))) { [IO.Directory]::Delete((Get-Win32Path $dir), $true) } }
+    $res
+}
+
+# Runs once in $TestEvery days, and after every backup while files are bad. Returns $false only when a file is bad: a test that
+# could not finish is tried again after the next backup.
+function Invoke-RestoreTest([switch]$Now) {
+    try {
+        $s = Get-Status
+        if (-not $s) { $s = New-Status }
+        $first = @($s.TestBad -split "`n" | Where-Object { $_ })
+        if (-not $Now -and -not $first -and $s.LastProven -and ([datetime]$s.LastProven) -gt (Get-Date).AddDays(-$TestEvery)) { return $true }
+        $runs = Get-Runs $env:COMPUTERNAME
+        if (-not $runs) { throw 'there is no finished backup yet' }
+        Write-Log "Testing if files from $($runs[0]) can be restored"
+        $t = Test-Backup $runs[0] $first
+        if ($t.Bad.Count) {
+            $text = "$($t.Bad.Count) of $($t.Good + $t.Bad.Count) files could not be restored correctly"
+            Set-Status @{ TestMessage = "FAILED: $text"; TestBad = ($t.Bad -join "`n") }
+            Set-Alert "The restore test failed: $text.`r`n$($t.Bad -join "`r`n")`r`n`r`nThe reason is in the log. To upload everything again, open BlobJager and click 'Full backup now'. If you did not expect this, first find out if somebody changed your files or your backups."
+            return $false
+        }
+        $text = "$($t.Good) files restored correctly, $($t.Same) compared with the originals"
+        Write-Log "Restore test: $text" 'OK'
+        Set-Status @{ LastProven = (Get-Date -Format s); TestMessage = $text; TestBad = '' }
+    } catch {
+        Write-Log "The restore test could not be done; it is tried again after the next backup: $((Get-RootException $_).Message)" 'WARN'
+    }
+    $true
 }
 
 # The task runs as SYSTEM and cannot show a message, so it puts a note on the desktop
@@ -1200,7 +1312,11 @@ function Start-BackupWithGuard([switch]$Quiet) {
         $s = Get-Status
         if ($s -and $s.Result -eq 'RUNNING') { Write-Log "The backup of $(([datetime]$s.LastRun).ToString('yyyy-MM-dd HH:mm')) was cut off (restart, power cut, or its window was closed)" 'WARN' }
         Set-KeepAwake $true
-        Invoke-Backup
+        $code = @(Invoke-Backup)[-1]
+        $proven = Invoke-RestoreTest
+        if (-not $proven -and $code -eq 0) { $code = 1 }
+        Send-Heartbeat (Get-Settings).Heartbeat $proven
+        $code
     } catch {
         $m = (Get-RootException $_).Message
         Write-Log $m 'ERROR'
@@ -1209,7 +1325,10 @@ function Start-BackupWithGuard([switch]$Quiet) {
         Set-Status @{ LastRun = (Get-Date -Format s); Result = 'FAILED'; Message = $m }
         # A single night without network is not worth an alarm; a bad SAS or 3 days without backup is
         $recent = $s -and $s.LastSuccess -and ([datetime]$s.LastSuccess) -gt (Get-Date).AddDays(-3)
-        if (-not $recent -or $m -like 'Azure refused*') { Set-Alert "The backup to Azure is not working:`r`n$m" }
+        if (-not $recent -or $m -like 'Azure refused*') {
+            Set-Alert "The backup to Azure is not working:`r`n$m"
+            Send-Heartbeat (Get-Settings).Heartbeat $false
+        }
         2
     } finally {
         Set-KeepAwake $false
@@ -1617,6 +1736,7 @@ function Show-Gui([string]$Picture) {
     $tbCont = & $add 'TextBox' 594 352 112 24 $s.Container $b
     $btCrypt = & $add 'Button' 716 350 128 28 'Encryption...' 'Bottom, Right'
 
+    $btAlarm = & $add 'Button' 716 382 128 28 'Alarm...' 'Bottom, Right'
     $lbTier = & $add 'Label' 16 382 690 36 '' 'Bottom, Left, Right'
     $lbTier.ForeColor = $colors.TextSoft
     $showTier = { $lbTier.Text = $TierInfo[[string]$cbTier.SelectedItem] + ' Only new uploads change.' }
@@ -1646,13 +1766,16 @@ function Show-Gui([string]$Picture) {
         foreach ($c in $btNow, $btFull, $btUnsched) { $c.Enabled = $ready }
         $k = Get-Settings
         if ($k.KeyLost) { $x[0] += ' Encryption: THE KEY CANNOT BE READ.' } elseif ($k.Key) { $x[0] += ' Encryption is on: without your password the backups cannot be restored.' } else { $x[0] += ' Encryption is off.' }
+        if (-not $k.Heartbeat) { $x[0] += ' No alarm is set.' }
         $st = Get-Status
-        if ($st) { $x += "Last run $(([datetime]$st.LastRun).ToString('g')): $($st.Result) - $($st.Message)" } else { $x += 'No backup has run yet.' }
+        if ($st -and $st.LastRun) { $x += "Last run $(([datetime]$st.LastRun).ToString('g')): $($st.Result) - $($st.Message)" } else { $x += 'No backup has run yet.' }
         if ([IO.File]::Exists($JournalFile)) { $x[-1] += ' (unfinished: it continues by itself within an hour)' }
         try {
             $e = (Get-Destination @{ SasUrl = $tbSas.Text; Container = $tbCont.Text; Tier = '' }).Expires
             if ($e) { $x += "SAS token expires $($e.ToString('g'))" }
         } catch { Write-Verbose 'No valid SAS yet' }
+        if ($st -and $st.TestBad) { $x += "Restore test $($st.TestMessage)" }
+        elseif ($st -and $st.LastProven) { $x += "Last restore test $(([datetime]$st.LastProven).ToString('d')): $($st.TestMessage)" }
         $lbStatus.Text = $x -join "`r`n"
     }
     $current = { @{ SasUrl = $tbSas.Text.Trim(); Container = $tbCont.Text.Trim(); Tier = [string]$cbTier.SelectedItem; Time = $dtTime.Value.ToString('HH:mm') } }
@@ -1708,6 +1831,7 @@ function Show-Gui([string]$Picture) {
     $btNow.Add_Click({ & $guard { & $save; Start-Console '-Action Backup' } })
     $btFull.Add_Click({ & $guard { & $save; Start-Console '-Action Backup -Mode Full' } })
     $btRestore.Add_Click({ & $guard { & $save; Show-RestoreWindow $form $add $say $guard } })
+    $btAlarm.Add_Click({ & $guard { Show-AlarmWindow $form $add $say $guard; & $refresh } })
     $btCrypt.Add_Click({ & $guard {
                 & $save
                 $on = [bool](Get-SavedKeyText)
@@ -1730,6 +1854,7 @@ function Show-Gui([string]$Picture) {
                 Show-SkipTypesWindow $form $add $skip $guard (Get-CleanPaths $tbPaths.Text) ($Picture -replace '\.png$', '-types.png')
                 Save-Picture $form ($Picture -replace '\.png$', '-skipped.png')
                 & $save
+                Show-AlarmWindow $form $add $say $guard ($Picture -replace '\.png$', '-alarm.png')
                 Show-RestoreWindow $form $add $say $guard ($Picture -replace '\.png$', '-restore.png')
                 $form.Close()
             } else { [BlobJagerNative]::ShowConsole($false) }
@@ -1774,6 +1899,35 @@ function Show-SkipTypesWindow($Owner, $add, $skip, $guard, $Paths, [string]$Pict
                 $btOk.PerformClick()
             })
     }
+    $null = $w.ShowDialog($Owner)
+}
+
+function Show-AlarmWindow($Owner, $add, $say, $guard, [string]$Picture) {
+    $w = New-Object Windows.Forms.Form
+    $w.Text = 'Alarm'
+    $w.Font = $Owner.Font
+    $w.ClientSize = New-Object Drawing.Size(560, 330)
+    $w.FormBorderStyle = 'FixedDialog'; $w.MaximizeBox = $false; $w.MinimizeBox = $false; $w.StartPosition = 'CenterParent'
+    $colors = Get-Colors
+    $area = Add-Header $w $colors 'Get a message when backups stop' ''
+    $a = 'Top, Left'
+    $null = & $add 'Label' 16 14 528 36 'BlobJager reports every good backup to a monitoring service. If the service hears nothing, it sends you an email. So it also works when this computer is broken.' $a $area
+    $null = & $add 'Label' 16 62 528 72 "1. Make a free account at healthchecks.io and add a check.`r`n2. Set Period to 1 day and Grace Time to 3 days.`r`n3. Copy its ping URL and paste it here." $a $area
+    $tb = & $add 'TextBox' 16 138 528 24 (Get-Settings).Heartbeat $a $area
+    $note = & $add 'Label' 16 170 528 36 'The service sees the time and your internet address, nothing about your files. Leave it empty for no alarm.' $a $area
+    $note.ForeColor = $colors.TextSoft
+    $btOk = & $add 'Button' 414 224 130 32 'Test and save' $a $area
+    Set-ButtonLook $btOk $colors -Primary
+    $w.AcceptButton = $btOk
+    $btOk.Add_Click({ & $guard {
+                $url = $tb.Text.Trim()
+                if ($url) { Assert-HeartbeatUrl $url; Invoke-Heartbeat $url $true }
+                $s = Get-Settings; $s.Heartbeat = $url
+                Save-Settings $s
+                & $say $(if ($url) { 'Saved. The service received the test: check that it says so on its page.' } else { 'Saved. Nobody is warned when backups stop.' })
+                $w.Close()
+            } })
+    if ($Picture) { $w.Add_Shown({ Save-Picture $w $Picture; $w.Close() }) }
     $null = $w.ShowDialog($Owner)
 }
 
@@ -1844,6 +1998,7 @@ try {
         'Preview' { Show-Preview }
         'ListRuns' { Connect-Destination (Get-Settings); Get-Runs $Computer | ForEach-Object { $_ } }
         'Restore' { $code = @(Invoke-Restore)[-1] }
+        'TestRestore' { Connect-Destination (Get-Settings); if (-not (Invoke-RestoreTest -Now)) { $code = 1 } }
         'Schedule' { Install-Schedule }
         'Unschedule' { Uninstall-Schedule }
         'Update' { Update-BlobJager }

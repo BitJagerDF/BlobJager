@@ -1,6 +1,8 @@
 # BlobJager
 
-A PowerShell script with a small window that backs up Windows Servers and Workstations to an Azure Storage Account blob container.
+A PowerShell script with a small window that backs up the files of one Windows PC to an Azure Storage Account blob container.
+
+- Scope, decided by the owner: files only, one PC. No permissions, databases, disk images, other clouds or central overview.
 
 - Users: external, this is a public MIT project. Data in this repository: Public only. Runs on: the user's Windows device.
 
@@ -27,6 +29,9 @@ A PowerShell script with a small window that backs up Windows Servers and Workst
 - Files that must survive a power cut are written with `Write-FileSafely` or `Complete-File`.
 - Encryption is optional and off by default: the user decides. Wherever it can be turned on, say that a lost password means
   lost backups. Never fall back to unencrypted when the key can't be read.
+- The restore test compares with the original on disk, because Azure's checksum says nothing after somebody overwrote a file.
+  Only a wrong file is a failure; a test that can't finish is not.
+- The alarm must also work when the PC is dead, so it depends on silence. Never send anything about the files or the backup.
 - The encrypted format is described above `New-RandomBytes` in the script. Old backups must stay readable: a new format gets a
   new marker instead of `BJE1`.
 
