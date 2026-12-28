@@ -13,6 +13,8 @@ A PowerShell script with a small window that backs up Windows Servers and Workst
 - Code must run on Windows PowerShell 5.1 as well as PowerShell 7.
 - Keep it simple: setup is three steps and one button. A new option needs a default that is right for most people, and never
   becomes an extra step.
+- The colours of the window are in `Get-Colors`: blue for actions, one filled button per window, orange only as an accent. No
+  company names or logos.
 - The tool is one script, `src/BlobJager.ps1`, so users need nothing else and the update can swap it in one step.
 - The script only starts when it is not dot-sourced; tests load its functions through `tests/Load.ps1`.
 - The release zip must stay `BlobJager-<version>.zip` with a `BlobJager` folder inside: installed copies look for exactly
@@ -30,7 +32,9 @@ A PowerShell script with a small window that backs up Windows Servers and Workst
 - Raise `$AppVersion` in a pull request, merge, then tag the merge commit `v<version>`. `release.yml` does the rest.
 
 ## Pitfalls
-- `azure-setup.sh` is only tested with a fake `az`. After changing it, run it once in a real Cloud Shell.
+- `azure-setup.sh` creates accounts, which the emulator can't: `tests/azure-setup.test.sh` fakes those commands and, with
+  `BLOBJAGER_TEST_AZURITE=1`, runs the container, policy and URL commands for real. After changing how it creates the
+  account, run it once in a real Cloud Shell.
 - CI keeps pictures of the window as artifacts. Look at them after changing the layout.
 - Without `BLOBJAGER_TEST_AZURITE=1` and Azurite on port 10000, the backup and restore tests are skipped. CI sets it on
   Windows.

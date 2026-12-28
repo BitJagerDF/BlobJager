@@ -49,3 +49,10 @@ Describe 'Manifest' {
         $r.Files['c:\A B.txt'] | Should -Be @('PC/i/C/a b.txt', 5, 7)
     }
 }
+
+Describe 'Storage tiers' {
+    It 'explains every tier in the list' {
+        $list = [regex]::Match([IO.File]::ReadAllText((Join-Path $PSScriptRoot '../src/BlobJager.ps1')), 'cbTier\.Items\.AddRange\(@\((.+?)\)\)').Groups[1].Value
+        @($list -split ',' | ForEach-Object { $_.Trim(" '") } | Sort-Object) | Should -Be @($TierInfo.Keys | Sort-Object)
+    }
+}

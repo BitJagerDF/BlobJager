@@ -14,7 +14,8 @@ of Windows, and also runs on PowerShell 7.
 
     curl -fsSL https://raw.githubusercontent.com/BitJagerDF/BlobJager/main/azure-setup.sh | bash
 
-It creates a private storage account that removes old backups by itself, and prints a URL. Copy the URL.
+It asks for the name of your computer, creates a private storage account that removes old backups by itself, and prints a URL.
+Copy the URL.
 ([What it does](azure-setup.sh). Prefer to click? See [Prepare Azure by hand](#prepare-azure-by-hand).)
 
 **2. Download BlobJager.** Get the zip from the [newest release](https://github.com/BitJagerDF/BlobJager/releases/latest),
@@ -23,8 +24,8 @@ unzip it and double-click `Start-BlobJager.cmd`.
 **3. Paste the URL and click Start backing up.** That's all. It checks the connection, makes the first backup and repeats
 it every day. By default it backs up `C:\Users`: everybody's files. On a server, add your data folders first.
 
-More computers? Repeat steps 2 and 3 with the same URL; each computer gets its own folder. Anybody with the URL can read all
-of them, so use a separate storage account for computers that must not see each other's files.
+More computers? Repeat the steps for each one, with its own name. Every computer gets its own container and its own URL, so
+one computer can never see or change the backups of another.
 
 Want to encrypt your backups with your own password? Read [Encryption](#encryption-optional) and turn it on before step 3.
 
@@ -108,10 +109,40 @@ Click **Restore...**, list the backups, pick a date and a target folder. Each en
 you never combine full and daily backups yourself. Files go into the target folder and never overwrite the originals. Every
 file is checked after the download. If a restore is cut off, run it again with the same target: finished files are skipped.
 
-On a new computer: start the tool, paste the SAS URL, click Restore and type the **old** computer name. For
+On a new computer: run the line of step 1 again with the name of the **old** computer. Start the tool, paste that URL, click
+Restore and type the old computer name. For
 an encrypted backup it asks for the password.
 
 Test a restore now and then. A backup you have never restored is a guess.
+
+## The URL: expired, leaked or stolen
+
+The URL opens only the backups of one computer, and it cannot delete them. To replace it, run the line of step 1 again with
+the **same computer name**. The old URL stops working within half a minute.
+
+- **Expires soon:** paste the new URL and click **Save changes**. Nothing is uploaded again.
+- **Leaked:** the same. Whoever has the old URL is locked out.
+- **Computer stolen:** make a new URL and keep it for the restore.
+
+**Set up with version 1.0.0?** That URL opens the container `backup`, shared by all your computers, and it cannot be stopped on
+its own. Run the line of step 1 for each computer and paste its new URL. The next backup is a new full backup. The old backups
+stay readable with the old URL, until they are removed as planned. To stop the old URL, first replace the first access key:
+storage account > **Access keys** > **Rotate key** for key1. That stops every URL of the account, so make the new ones after it.
+
+## Storage tier: what does it cost?
+
+The tier decides how Azure charges you. Restoring starts at once in every tier. **Not sure? Leave it on Default.**
+
+| Tier | Storing | Uploading and restoring | You pay at least | Choose it when |
+|---|---|---|---|---|
+| Default | As your storage account is set, normally Hot | | | You are not sure |
+| Hot | Highest | Lowest | No minimum | You keep backups less than a month |
+| Cool | Lower | Higher | 30 days per file | You keep backups for months |
+| Cold | Lowest | Highest | 90 days per file | You hope never to need them |
+
+Azure also charges for every upload. With very many small files, Cool or Cold can cost more than it saves. A change of tier is
+only for new uploads; files already in Azure stay where they are. Look up the prices for your region in the
+[Azure price list](https://azure.microsoft.com/pricing/details/storage/blobs/).
 
 ## Updates
 
@@ -126,14 +157,15 @@ protect you if somebody takes over the GitHub repository; the script is not sign
 
 Only if you don't use the line in step 1:
 
-1. In your storage account, create a private container, for example `backup`.
-2. Next to the container, click **...** > **Generate SAS**. Set the signing method to **Account key** (a user delegation
-   key stops working after 7 days at most). Select the permissions **Read, Create, Write, List**. Leave **Delete** off, so
-   the token cannot delete your backups. Set an expiry date and allow HTTPS only.
-3. Click **Generate SAS token and URL** and copy the **Blob SAS URL** (not just the token).
-4. Storage account > **Data protection**: turn on **soft delete for blobs**. The token can still overwrite files; this lets
+1. In your storage account, create a private container for each computer, for example `pc-anna-laptop`.
+2. So that you can stop the URL later: open the container > **Access policy** > add a **stored access policy** with the
+   permissions **Read, Create, Write, List**. Leave **Delete** off, so the URL cannot delete your backups.
+3. Next to the container, click **...** > **Generate SAS**. Set the signing method to **Account key** (a user delegation
+   key stops working after 7 days at most). Choose your policy, set an expiry date and allow HTTPS only.
+4. Click **Generate SAS token and URL** and copy the **Blob SAS URL** (not just the token).
+5. Storage account > **Data protection**: turn on **soft delete for blobs**. The token can still overwrite files; this lets
    you undo that.
-5. Set up the removal of old backups, below.
+6. Set up the removal of old backups, below.
 
 ## Removing old backups
 
@@ -144,8 +176,8 @@ so add 31 days to what you want to keep: use 121 to be able to go back 90 days.
 ## If something goes wrong
 
 - If the token is refused or no backup has worked for 3 days, a note called `BACKUP PROBLEM - read me.txt` appears on the
-  desktop. It also appears after a backup when the token expires within 14 days. For a new URL, run the line of step 1 again,
-  paste the URL and click **Save changes**.
+  desktop. It also appears after a backup when the token expires within 14 days. See
+  [The URL](#the-url-expired-leaked-or-stolen).
 - Logs: `C:\ProgramData\BlobJager\logs`
 - If Windows does not let it start, open PowerShell as administrator, go to the unzipped folder and run:
 

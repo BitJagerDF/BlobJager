@@ -122,5 +122,6 @@ Describe 'Backup and restore on Windows' -Skip:($noAzurite -or $notWindows) {
         $StatusFile = "$data\status.json"; $JournalFile = "$data\inprogress.tsv"
         Show-Gui $picture
         (Get-Item $picture).Length | Should -BeGreaterThan 5000
+        (Get-Item ($picture -replace '\.png$', '-restore.png')).Length | Should -BeGreaterThan 3000
     }
 }
