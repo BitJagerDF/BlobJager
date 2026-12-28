@@ -1492,10 +1492,14 @@ function Add-Header($Form, $Colors, [string]$Title, [string]$Text) {
     $t1 = New-Object Windows.Forms.Label
     $t1.AutoSize = $true; $t1.Location = New-Object Drawing.Point(12, 11); $t1.Text = $Title; $t1.ForeColor = $Colors.OnDark
     $t1.Font = New-Object Drawing.Font('Segoe UI Semibold', 15)
-    $t2 = New-Object Windows.Forms.Label
-    $t2.Location = New-Object Drawing.Point(($w - 416), 17); $t2.Size = New-Object Drawing.Size(400, 20); $t2.Anchor = 'Top, Right'
-    $t2.TextAlign = 'MiddleRight'; $t2.Text = $Text; $t2.ForeColor = $Colors.OnDarkSoft
-    $bar.Controls.Add($t1); $bar.Controls.Add($t2)
+    $bar.Controls.Add($t1)
+    if ($Text) {
+        $half = [int]($w / 2)
+        $t2 = New-Object Windows.Forms.Label
+        $t2.Location = New-Object Drawing.Point(($w - $half - 16), 17); $t2.Size = New-Object Drawing.Size($half, 20); $t2.Anchor = 'Top, Right'
+        $t2.TextAlign = 'MiddleRight'; $t2.Text = $Text; $t2.ForeColor = $Colors.OnDarkSoft
+        $bar.Controls.Add($t2)
+    }
     $body = New-Object Windows.Forms.Panel
     $body.Location = New-Object Drawing.Point(0, 56); $body.Size = New-Object Drawing.Size($w, ($Form.ClientSize.Height - 56))
     $body.Anchor = 'Top, Bottom, Left, Right'
